@@ -97,6 +97,12 @@ type Engine struct {
 	running bool
 	logf    func(string, ...any)
 	plat    platform
+
+	// splitCleanup removes the (possibly thousands of) split-tunnel routes. It is
+	// kept OUT of closers so Stop can tear the tunnel down fast (restoring
+	// connectivity instantly) and this slow bulk delete runs afterwards via
+	// FinishCleanup, once the UI already shows disconnected.
+	splitCleanup func() error
 }
 
 // New returns an idle engine.
@@ -216,7 +222,8 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 	if serr != nil {
 		return fail(fmt.Errorf("wgengine: split routes: %w", serr))
 	}
-	closers = append(closers, closerFunc(splitCleanup))
+	// Kept out of closers (see the field doc): run by FinishCleanup after Stop.
+	e.splitCleanup = splitCleanup
 
 	e.dev = dev
 	e.closers = closers
@@ -239,6 +246,19 @@ func (e *Engine) Stop() {
 	e.ifname = ""
 	e.running = false
 	e.logf("wgengine: stopped")
+}
+
+// FinishCleanup runs the deferred split-tunnel route deletion (the slow bulk delete
+// kept out of Stop). Call it after Stop and after the UI has been told the tunnel is
+// down. It is a no-op if there is nothing to clean, and safe to call more than once.
+func (e *Engine) FinishCleanup() {
+	e.mu.Lock()
+	sc := e.splitCleanup
+	e.splitCleanup = nil
+	e.mu.Unlock()
+	if sc != nil {
+		_ = sc()
+	}
 }
 
 // WaitDead blocks until the running device dies on its own (e.g. the transport

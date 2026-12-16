@@ -47,8 +47,14 @@ class TurnvpnService : VpnService() {
                 .setSession("turnvpn")
                 .setMtu(mtu)
                 .addAddress(wgAddr, 32)
+                // IPv6 leak guard: capture all IPv6 into the tunnel too. The exit is
+                // IPv4-only, so these are dropped at the server (the peer's allowed-ips
+                // are IPv4) and apps fall back to IPv4 — but the real IPv6 address
+                // never leaks to the open internet.
+                .addAddress("fd00:6969:6969::2", 128)
                 .addDnsServer("1.1.1.1")
                 .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
             // Keep this app out of the tunnel so control/credential traffic (and
             // loops) don't go through it.
             try {

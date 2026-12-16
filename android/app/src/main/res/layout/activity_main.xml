@@ -173,7 +173,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
             android:lineSpacingExtra="2dp"
-            android:text="Весь трафик устройства идёт через туннель (WireGuard). VPS и ключи — в настройках (⚙)."
+            android:text="Весь трафик устройства идёт через туннель (WireGuard). VPS и ключи — в настройках (⚙).\n\nЗащита от утечек: в системных настройках VPN включи «Постоянная VPN» и «Блокировать соединения без VPN» для HolubVPN."
             android:textColor="@color/muted"
             android:textSize="12sp" />
     </LinearLayout>

@@ -172,7 +172,10 @@ func main() {
 
 	reason := waitForStop(sig, dead, opts.stopFile)
 	log.Printf("turnvpn-desktop: disconnecting (%s)", reason)
-	eng.Stop()
+	eng.Stop()                    // fast: tunnel down, default route restored
+	removeStatus(opts.statusFile) // UI sees "disconnected" immediately
+	eng.FinishCleanup()           // slow: delete split-tunnel routes (user already unblocked)
+	log.Print("turnvpn-desktop: cleanup done")
 }
 
 func waitForStop(sig <-chan os.Signal, dead <-chan struct{}, stopFile string) string {

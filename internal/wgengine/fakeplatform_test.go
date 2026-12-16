@@ -164,6 +164,27 @@ func TestEngineStartCleansUpOnPlatformError(t *testing.T) {
 	}
 }
 
+func TestEngineFinishCleanupRunsSplitDelete(t *testing.T) {
+	e := New()
+	fp := &fakePlatform{}
+	e.plat = fp
+	cfg := directCfg(t)
+	cfg.BypassCIDRs = []string{"77.88.0.0/18"}
+	if err := e.Start(context.Background(), cfg); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	// Stop is fast and must NOT run the split cleanup (that is deferred).
+	e.Stop()
+	if fp.splitCleaned {
+		t.Error("split cleanup ran during Stop; it must be deferred to FinishCleanup")
+	}
+	e.FinishCleanup()
+	if !fp.splitCleaned {
+		t.Error("FinishCleanup did not run the split cleanup")
+	}
+	e.FinishCleanup() // idempotent, must not panic
+}
+
 func TestEngineWaitDeadUnblocksOnStop(t *testing.T) {
 	e := New()
 	e.plat = &fakePlatform{}

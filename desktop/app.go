@@ -263,6 +263,12 @@ func (a *App) Connect(mode string) error {
 		return fmt.Errorf("call mode needs the peer, secret and a fresh call token")
 	}
 
+	// A just-disconnected helper may still be finishing its split-route cleanup in
+	// the background; wait for it to exit so our new routes don't race its deletes.
+	for i := 0; i < 40 && helperRunning(); i++ {
+		time.Sleep(500 * time.Millisecond)
+	}
+
 	if err := os.MkdirAll(a.runDir(), 0o700); err != nil {
 		return err
 	}
@@ -375,6 +381,13 @@ func (a *App) tailLog() string {
 func fileExists(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && !fi.IsDir()
+}
+
+// helperRunning reports whether a turnvpn-desktop tunnel process is still alive
+// (e.g. finishing split-route cleanup after a disconnect).
+func helperRunning() bool {
+	out, _ := exec.Command("pgrep", "-f", "turnvpn-desktop -config").Output()
+	return len(strings.TrimSpace(string(out))) > 0
 }
 
 func (a *App) ruGeoPath() string { return filepath.Join(a.dir, "ru-geo.zone") }
