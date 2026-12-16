@@ -55,6 +55,16 @@ class TurnvpnService : VpnService() {
                 builder.addDisallowedApplication(packageName)
             } catch (_: Exception) {
             }
+            // Split tunnel: apps the user chose to keep off the VPN (e.g. Russian
+            // apps that only work from a local IP) egress normally even while the
+            // tunnel is up.
+            for (pkg in Prefs.of(this).getStringSet("bypass_apps", emptySet()).orEmpty()) {
+                try {
+                    builder.addDisallowedApplication(pkg)
+                } catch (_: Exception) {
+                    // app not installed anymore — skip
+                }
+            }
 
             val pfd = builder.establish() ?: throw IllegalStateException("establish() returned null")
             tun = pfd

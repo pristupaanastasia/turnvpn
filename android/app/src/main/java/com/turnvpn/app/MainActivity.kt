@@ -31,7 +31,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modeToggle: MaterialButtonToggleGroup
     private lateinit var callFields: View
     private lateinit var subtitle: TextView
+    private lateinit var exitInfo: TextView
     private var pulse: ObjectAnimator? = null
+    @Volatile private var geoToken = 0
 
     // mode is "direct" (plain WireGuard to the VPS) or "call" (WG over TURN).
     private fun mode(): String = Prefs.of(this).getString("mode", "direct") ?: "direct"
@@ -64,6 +66,7 @@ class MainActivity : AppCompatActivity() {
         modeToggle = findViewById(R.id.modeToggle)
         callFields = findViewById(R.id.callFields)
         subtitle = findViewById(R.id.subtitle)
+        exitInfo = findViewById(R.id.exitInfo)
 
         Prefs.ensureWgKeypair(this)
         loadPrefs()
@@ -161,6 +164,7 @@ class MainActivity : AppCompatActivity() {
                 connectBtn.isEnabled = true
                 disconnectBtn.isEnabled = false
                 disconnectBtn.alpha = 0.4f
+                hideExit()
             }
             VpnState.S.CONNECTING -> {
                 stopPulse()
@@ -171,6 +175,7 @@ class MainActivity : AppCompatActivity() {
                 connectBtn.isEnabled = true
                 disconnectBtn.isEnabled = true
                 disconnectBtn.alpha = 1f
+                hideExit()
             }
             VpnState.S.ON -> {
                 connectBtn.text = "● Connected"
@@ -181,6 +186,7 @@ class MainActivity : AppCompatActivity() {
                 disconnectBtn.isEnabled = true
                 disconnectBtn.alpha = 1f
                 startPulse()
+                showExitCountry()
             }
         }
     }
@@ -200,6 +206,66 @@ class MainActivity : AppCompatActivity() {
         pulse?.cancel()
         pulse = null
         connectBtn.alpha = 1f
+    }
+
+    private fun hideExit() {
+        geoToken++ // invalidate any in-flight lookup
+        exitInfo.visibility = View.GONE
+        exitInfo.text = ""
+    }
+
+    // showExitCountry displays the exit country under the Connected button. The app
+    // is kept out of the tunnel, so instead of measuring our own egress we geolocate
+    // the VPS endpoint IP (which IS the exit) over the normal network.
+    private fun showExitCountry() {
+        exitInfo.visibility = View.VISIBLE
+        exitInfo.text = "Определяю страну…"
+        val token = ++geoToken
+        val p = Prefs.of(this)
+        val hostport = (if (mode() == "direct") p.getString("wg_endpoint", "") else p.getString("peer", "")).orEmpty()
+        val host = hostport.substringBefore(":").trim()
+        if (host.isBlank()) {
+            exitInfo.text = "Подключено"
+            return
+        }
+        Thread {
+            val label = lookupCountry(host)
+            runOnUiThread {
+                if (token == geoToken && VpnState.state == VpnState.S.ON) {
+                    exitInfo.text = label
+                }
+            }
+        }.start()
+    }
+
+    // lookupCountry resolves the VPS host and asks a geo-IP service for its country,
+    // returning e.g. "через 🇩🇪 Germany" (or a plain fallback on any failure).
+    private fun lookupCountry(host: String): String {
+        return try {
+            val ip = java.net.InetAddress.getByName(host).hostAddress
+            val conn = (java.net.URL("https://ipwho.is/$ip").openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            val body = conn.inputStream.bufferedReader().use { it.readText() }
+            conn.disconnect()
+            val j = org.json.JSONObject(body)
+            val country = j.optString("country", "")
+            val cc = j.optString("country_code", "")
+            if (country.isNotBlank()) "через ${flagEmoji(cc)} $country".trim() else "Подключено"
+        } catch (e: Exception) {
+            "Подключено"
+        }
+    }
+
+    // flagEmoji turns a 2-letter ISO country code into its flag emoji (regional
+    // indicator pair), e.g. "DE" -> 🇩🇪.
+    private fun flagEmoji(cc: String): String {
+        if (cc.length != 2) return ""
+        val base = 0x1F1E6
+        val a = base + (cc[0].uppercaseChar() - 'A')
+        val b = base + (cc[1].uppercaseChar() - 'A')
+        return String(Character.toChars(a)) + String(Character.toChars(b))
     }
 
     private fun startVpn() {

@@ -148,12 +148,23 @@
             android:textStyle="bold"
             app:cornerRadius="16dp" />
 
+        <TextView
+            android:id="@+id/exitInfo"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:gravity="center"
+            android:text=""
+            android:textColor="@color/onDark"
+            android:textSize="16sp"
+            android:visibility="gone" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/disconnect"
             style="@style/Widget.Material3.Button.TextButton"
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:layout_marginTop="2dp"
+            android:layout_marginTop="10dp"
             android:text="Disconnect" />
 
         <TextView

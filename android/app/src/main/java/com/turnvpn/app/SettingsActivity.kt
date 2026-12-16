@@ -37,6 +37,9 @@ class SettingsActivity : AppCompatActivity() {
         Prefs.ensureWgKeypair(this)
         loadPrefs()
 
+        findViewById<MaterialButton>(R.id.pickApps).setOnClickListener {
+            startActivity(android.content.Intent(this, AppsActivity::class.java))
+        }
         findViewById<MaterialButton>(R.id.copyPubkey).setOnClickListener {
             val pub = Prefs.of(this).getString("wgpub", "").orEmpty()
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)

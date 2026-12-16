@@ -5,6 +5,14 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- See launchable apps for the split-tunnel picker (no QUERY_ALL_PACKAGES). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:fullBackupContent="false"
@@ -27,6 +35,11 @@
             android:name=".SettingsActivity"
             android:exported="false"
             android:label="Настройки" />
+
+        <activity
+            android:name=".AppsActivity"
+            android:exported="false"
+            android:label="Мимо VPN" />
 
         <activity
             android:name=".CaptchaActivity"
