@@ -3,6 +3,16 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Release signing is read from keystore.properties (gitignored) if present; create
+// it with: storeFile=/path/to/holubvpn.jks, storePassword=..., keyAlias=...,
+// keyPassword=... . Without it, a release build falls back to the debug key so the
+// build still works for personal use.
+def keystorePropsFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
+}
+
 android {
     namespace 'com.turnvpn.app'
     compileSdk 34
@@ -13,13 +23,27 @@ android {
         targetSdk 33
         versionCode 1
         versionName "0.1"
-        // The gomobile .aar ships arm64 only (see scripts/build.sh in turnvpn).
-        ndk { abiFilters 'arm64-v8a' }
+        // 64- and 32-bit ARM; the .aar must be built for both (scripts/build.sh aar).
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            release {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
     }
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
         }
     }
 
