@@ -23,3 +23,7 @@ func routeDefaultVia(string, func(string, ...any)) error { return errUnsupported
 func installBypassRoutes([]string, func(string, ...any)) (func() error, error) {
 	return nil, errUnsupported
 }
+
+func installSplitRoutes([]string, func(string, ...any)) (func() error, error) {
+	return nil, errUnsupported
+}

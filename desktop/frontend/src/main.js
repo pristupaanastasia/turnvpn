@@ -115,7 +115,7 @@ function settings() {
       <div class="scroll">
         <label class="chk"><input type="checkbox" id="f_split_ru" ${cfg.split_ru ? 'checked' : ''}/>
           <span>Российские сервисы напрямую (мимо VPN)</span></label>
-        <div class="chk-hint">Трафик к российским подсетям идёт в обход туннеля. Список — в desktop/ru-direct.txt.</div>
+        <div class="chk-hint">Весь трафик к российским IP (по гео-базе RU) + твои домены идут мимо туннеля. Гео-список обновляется автоматически; свои домены — в desktop/ru-direct.txt.</div>
 
         <div class="section-label">Прямой режим</div>
         ${f('endpoint', 'VPS WireGuard endpoint (host:port)', { ph: '203.0.113.9:51820' })}

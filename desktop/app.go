@@ -5,12 +5,19 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+// ruGeoURL is the authoritative "all Russian IPv4 allocations" list (country-level
+// geo), aggregated into CIDRs. Fetched and cached so the split tunnel routes RU
+// traffic by geo, not a hand list.
+const ruGeoURL = "https://www.ipdeny.com/ipblocks/data/aggregated/ru-aggregated.zone"
 
 // ruDirectList is the bundled split-tunnel list (CIDRs + hostnames) routed around
 // the tunnel when SplitRU is on. Editable at desktop/ru-direct.txt.
@@ -187,9 +194,10 @@ func (a *App) Connect(mode string) error {
 	_ = os.Remove(a.stopPath())
 	_ = os.Remove(a.statusPath())
 
-	// Expand the split-tunnel list into the session only when enabled.
+	// Expand the split-tunnel list into the session only when enabled: the full RU
+	// geo CIDRs plus the custom domains/CIDRs from the bundled list.
 	if c.SplitRU {
-		c.BypassCIDRs = parseRUList()
+		c.BypassCIDRs = append(a.ruGeoCIDRs(), parseRUList()...)
 	} else {
 		c.BypassCIDRs = nil
 	}
@@ -292,4 +300,56 @@ func (a *App) tailLog() string {
 func fileExists(p string) bool {
 	fi, err := os.Stat(p)
 	return err == nil && !fi.IsDir()
+}
+
+func (a *App) ruGeoPath() string { return filepath.Join(a.dir, "ru-geo.zone") }
+
+// ruGeoCIDRs returns the full RU geo CIDR list, from a <24h cache or a fresh fetch;
+// on fetch failure it falls back to any cached copy (even stale), else empty.
+func (a *App) ruGeoCIDRs() []string {
+	path := a.ruGeoPath()
+	if fi, err := os.Stat(path); err == nil && time.Since(fi.ModTime()) < 24*time.Hour {
+		if c := readCIDRLines(path); len(c) > 0 {
+			return c
+		}
+	}
+	if body, err := httpGet(ruGeoURL, 20*time.Second); err == nil && len(body) > 0 {
+		_ = os.MkdirAll(a.dir, 0o700)
+		_ = os.WriteFile(path, body, 0o644)
+		return parseCIDRLines(string(body))
+	}
+	return readCIDRLines(path) // stale fallback
+}
+
+func httpGet(url string, timeout time.Duration) ([]byte, error) {
+	client := &http.Client{Timeout: timeout}
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("GET %s: %s", url, resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+}
+
+func readCIDRLines(path string) []string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	return parseCIDRLines(string(b))
+}
+
+func parseCIDRLines(s string) []string {
+	var out []string
+	for _, line := range strings.Split(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
 }

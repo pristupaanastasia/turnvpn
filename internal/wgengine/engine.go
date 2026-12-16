@@ -81,6 +81,7 @@ type platform interface {
 	configureInterface(ifname, cidr string, mtu int) error
 	routeDefaultVia(ifname string, logf func(string, ...any)) error
 	installBypassRoutes(hosts []string, logf func(string, ...any)) (func() error, error)
+	installSplitRoutes(cidrs []string, logf func(string, ...any)) (func() error, error)
 }
 
 // tunDevice is the subset of wireguard-go's tun.Device the engine needs; aliasing it
@@ -189,13 +190,10 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 		return fail(fmt.Errorf("wgengine: wireguard config: %w", err))
 	}
 
-	// Route the transport's own packets AND the split-tunnel destinations around
-	// the tunnel BEFORE pointing the default route at the utun, so the handshake can
-	// leave the machine and the bypassed networks keep using the local IP.
-	bypass := make([]string, 0, len(cfg.BypassHosts)+len(cfg.BypassCIDRs))
-	bypass = append(bypass, cfg.BypassHosts...)
-	bypass = append(bypass, cfg.BypassCIDRs...)
-	routeCleanup, rerr := e.plat.installBypassRoutes(bypass, cfg.Logf)
+	// Route the transport's own packets around the tunnel BEFORE pointing the
+	// default route at the utun, so the handshake can leave the machine. These are
+	// few (the VPS / TURN relay) and must be in place first.
+	routeCleanup, rerr := e.plat.installBypassRoutes(cfg.BypassHosts, cfg.Logf)
 	if rerr != nil {
 		return fail(fmt.Errorf("wgengine: bypass routes: %w", rerr))
 	}
@@ -210,6 +208,15 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 	if err := e.plat.routeDefaultVia(ifname, cfg.Logf); err != nil {
 		return fail(fmt.Errorf("wgengine: default route: %w", err))
 	}
+
+	// Split-tunnel networks (potentially thousands of RU CIDRs) are installed in the
+	// background AFTER the tunnel is up, so connect stays fast; they populate over a
+	// few seconds. Until a CIDR's route lands it transiently uses the tunnel.
+	splitCleanup, serr := e.plat.installSplitRoutes(cfg.BypassCIDRs, cfg.Logf)
+	if serr != nil {
+		return fail(fmt.Errorf("wgengine: split routes: %w", serr))
+	}
+	closers = append(closers, closerFunc(splitCleanup))
 
 	e.dev = dev
 	e.closers = closers
@@ -264,6 +271,9 @@ func (realPlatform) routeDefaultVia(ifname string, logf func(string, ...any)) er
 }
 func (realPlatform) installBypassRoutes(hosts []string, logf func(string, ...any)) (func() error, error) {
 	return installBypassRoutes(hosts, logf)
+}
+func (realPlatform) installSplitRoutes(cidrs []string, logf func(string, ...any)) (func() error, error) {
+	return installSplitRoutes(cidrs, logf)
 }
 
 type closerFunc func() error

@@ -41,8 +41,8 @@ func (f *fakeTun) Close() error {
 }
 
 type fakePlatform struct {
-	configured, routed, bypassCleaned   bool
-	tunErr, cfgErr, routeErr, bypassErr error
+	configured, routed, bypassCleaned, splitCleaned bool
+	tunErr, cfgErr, routeErr, bypassErr, splitErr   error
 }
 
 func (p *fakePlatform) createTUN(int) (tunDevice, string, error) {
@@ -64,6 +64,12 @@ func (p *fakePlatform) installBypassRoutes([]string, func(string, ...any)) (func
 		return nil, p.bypassErr
 	}
 	return func() error { p.bypassCleaned = true; return nil }, nil
+}
+func (p *fakePlatform) installSplitRoutes([]string, func(string, ...any)) (func() error, error) {
+	if p.splitErr != nil {
+		return nil, p.splitErr
+	}
+	return func() error { p.splitCleaned = true; return nil }, nil
 }
 
 func validKeys(t *testing.T) (priv, pub string) {

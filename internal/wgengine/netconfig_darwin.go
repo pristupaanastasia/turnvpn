@@ -3,8 +3,10 @@
 package wgengine
 
 import (
+	"context"
 	"fmt"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -110,6 +112,57 @@ func bypassDest(d string) (string, error) {
 		return "", err
 	}
 	return ip + "/32", nil
+}
+
+// installSplitRoutes routes a (potentially large) set of destination CIDRs/hosts
+// around the tunnel, via the physical gateway. It runs the additions in the
+// background through one shell loop, so a multi-thousand-entry Russian geo list does
+// not block connect; routes populate over a few seconds. The cleanup stops an
+// in-progress install and deletes every entry (errors for not-yet-added ones are
+// ignored). IPv6 and unresolvable entries are skipped.
+func installSplitRoutes(cidrs []string, logf func(string, ...any)) (func() error, error) {
+	if len(cidrs) == 0 {
+		return func() error { return nil }, nil
+	}
+	gw, err := defaultGateway()
+	if err != nil {
+		return nil, fmt.Errorf("find default gateway: %w", err)
+	}
+	f, err := os.CreateTemp("", "turnvpn-split-*.list")
+	if err != nil {
+		return nil, err
+	}
+	n := 0
+	for _, c := range cidrs {
+		dst, derr := bypassDest(c)
+		if derr != nil {
+			continue
+		}
+		fmt.Fprintln(f, dst)
+		n++
+	}
+	_ = f.Close()
+	path := f.Name()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		script := fmt.Sprintf(`while read c; do [ -n "$c" ] && /sbin/route -nq add -inet "$c" %s >/dev/null 2>&1; done < %q`, gw, path)
+		_ = exec.CommandContext(ctx, "sh", "-c", script).Run()
+		logf("wgengine: split-tunnel routes installed (%d via %s)", n, gw)
+	}()
+
+	cleanup := func() error {
+		cancel()
+		<-done
+		script := fmt.Sprintf(`while read c; do [ -n "$c" ] && /sbin/route -nq delete -inet "$c" >/dev/null 2>&1; done < %q`, path)
+		_ = exec.Command("sh", "-c", script).Run()
+		_ = os.Remove(path)
+		return nil
+	}
+	logf("wgengine: installing %d split-tunnel routes in background", n)
+	return cleanup, nil
 }
 
 // defaultGateway returns the current IPv4 default gateway from `route -n get default`.
