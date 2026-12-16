@@ -6,6 +6,8 @@ export function Connect(arg1:string):Promise<void>;
 
 export function Disconnect():Promise<void>;
 
+export function ExitCountry():Promise<string>;
+
 export function GenerateKeypair():Promise<Record<string, string>>;
 
 export function GetConfig():Promise<main.Config>;

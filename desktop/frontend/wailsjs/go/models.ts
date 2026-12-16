@@ -14,6 +14,8 @@ export namespace main {
 	    vk_link: string;
 	    token: string;
 	    app_key: string;
+	    split_ru: boolean;
+	    bypass_cidrs: string[];
 	
 	    static createFrom(source: any = {}) {
 	        return new Config(source);
@@ -34,6 +36,8 @@ export namespace main {
 	        this.vk_link = source["vk_link"];
 	        this.token = source["token"];
 	        this.app_key = source["app_key"];
+	        this.split_ru = source["split_ru"];
+	        this.bypass_cidrs = source["bypass_cidrs"];
 	    }
 	}
 	export class Status {

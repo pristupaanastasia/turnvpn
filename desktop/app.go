@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -143,6 +144,54 @@ func (a *App) GenerateKeypair() (map[string]string, error) {
 		return nil, fmt.Errorf("genkey: unexpected output")
 	}
 	return map[string]string{"priv": parts[0], "pub": parts[1]}, nil
+}
+
+// ExitCountry geolocates the configured VPS endpoint (the exit) and returns a
+// "<flag> <country>" label, e.g. "🇫🇷 France", or "" on failure. It looks up the
+// server IP so the result is the exit country regardless of routing.
+func (a *App) ExitCountry() string {
+	c := a.GetConfig()
+	hostport := c.Endpoint
+	if c.Mode == "call" {
+		hostport = c.Peer
+	}
+	host := strings.TrimSpace(hostport)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if host == "" {
+		return ""
+	}
+	ip := host
+	if net.ParseIP(host) == nil {
+		ips, err := net.LookupIP(host)
+		if err != nil || len(ips) == 0 {
+			return ""
+		}
+		ip = ips[0].String()
+	}
+	body, err := httpGet("https://ipwho.is/"+ip, 6*time.Second)
+	if err != nil {
+		return ""
+	}
+	var r struct {
+		Country     string `json:"country"`
+		CountryCode string `json:"country_code"`
+	}
+	if json.Unmarshal(body, &r) != nil || r.Country == "" {
+		return ""
+	}
+	return strings.TrimSpace(flagEmoji(r.CountryCode) + " " + r.Country)
+}
+
+// flagEmoji turns a 2-letter ISO country code into its flag emoji.
+func flagEmoji(cc string) string {
+	if len(cc) != 2 {
+		return ""
+	}
+	cc = strings.ToUpper(cc)
+	const base = 0x1F1E6
+	return string(rune(base+int(cc[0]-'A'))) + string(rune(base+int(cc[1]-'A')))
 }
 
 // Status reports whether the tunnel is up, from the CLI's status file.

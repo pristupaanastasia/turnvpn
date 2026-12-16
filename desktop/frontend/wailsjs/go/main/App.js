@@ -10,6 +10,10 @@ export function Disconnect() {
   return window['go']['main']['App']['Disconnect']();
 }
 
+export function ExitCountry() {
+  return window['go']['main']['App']['ExitCountry']();
+}
+
 export function GenerateKeypair() {
   return window['go']['main']['App']['GenerateKeypair']();
 }

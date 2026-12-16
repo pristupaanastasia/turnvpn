@@ -8,6 +8,7 @@ let cfg = {};
 let view = 'home';
 let connecting = false;
 let lastError = '';
+let exitCountry = '';
 
 const MODES = [
   { id: 'direct', label: 'Прямой' },
@@ -28,7 +29,14 @@ async function pollStatus() {
     const s = await App().Status();
     const changed = s.running !== status.running || s.iface !== status.iface;
     status = s;
+    if (!s.running) exitCountry = '';
     if (view === 'home' && changed) render();
+    // Resolve the exit country once the tunnel is up.
+    if (s.running && !exitCountry) {
+      App().ExitCountry().then((c) => {
+        if (c && status.running) { exitCountry = c; if (view === 'home') render(); }
+      }).catch(() => {});
+    }
   } catch (_) {}
 }
 
@@ -45,7 +53,7 @@ function home() {
   const dialText = connecting ? 'Подключение…' : (on ? 'Отключить' : 'Подключить');
   let line;
   if (connecting) line = '<span class="status-line">Устанавливаю туннель…</span>';
-  else if (on) line = `<span class="status-line on">Подключено · <b>${esc(status.iface || '')}</b> · ${modeLabel(status.mode)}</span>`;
+  else if (on) line = `<span class="status-line on">Подключено · <b>${esc(status.iface || '')}</b>${exitCountry ? ' · через ' + esc(exitCountry) : ''}</span>`;
   else line = '<span class="status-line">Отключено</span>';
 
   const seg = MODES.map(m =>
