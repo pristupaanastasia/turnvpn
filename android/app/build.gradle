@@ -20,7 +20,7 @@ android {
     defaultConfig {
         applicationId "com.turnvpn.app"
         minSdk 24
-        targetSdk 33
+        targetSdk 34
         versionCode 1
         versionName "0.1"
         // 64- and 32-bit ARM; the .aar must be built for both (scripts/build.sh aar).
