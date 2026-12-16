@@ -27,10 +27,15 @@ import (
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/pristupaanastasia/turnvpn/internal/carrier"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
 )
+
+// tunIface is wireguard-go's tun.Device interface, named so the engine and the test
+// fake share one definition.
+type tunIface = tun.Device
 
 // Config is one tunnel bring-up.
 type Config struct {
@@ -61,6 +66,20 @@ type Config struct {
 	Logf func(string, ...any)
 }
 
+// platform is the OS-specific seam: tun creation and routing. The real
+// implementation (realPlatform) is defined per-OS in netconfig_*.go; tests inject a
+// fake so the Start/Stop orchestration can be exercised without root or a real tun.
+type platform interface {
+	createTUN(mtu int) (tunDevice, string, error)
+	configureInterface(ifname, cidr string, mtu int) error
+	routeDefaultVia(ifname string, logf func(string, ...any)) error
+	installBypassRoutes(hosts []string, logf func(string, ...any)) (func() error, error)
+}
+
+// tunDevice is the subset of wireguard-go's tun.Device the engine needs; aliasing it
+// keeps the fake in tests honest against the real interface.
+type tunDevice = tunIface
+
 // Engine owns one running tunnel. It is safe for concurrent Start/Stop/Running.
 type Engine struct {
 	mu      sync.Mutex
@@ -69,10 +88,11 @@ type Engine struct {
 	ifname  string
 	running bool
 	logf    func(string, ...any)
+	plat    platform
 }
 
 // New returns an idle engine.
-func New() *Engine { return &Engine{logf: func(string, ...any) {}} }
+func New() *Engine { return &Engine{logf: func(string, ...any) {}, plat: realPlatform{}} }
 
 // Running reports whether a tunnel is up.
 func (e *Engine) Running() bool {
@@ -150,7 +170,7 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 	}
 
 	// Create the tun and configure WireGuard over the chosen bind.
-	tunDev, ifname, terr := createTUN(mtu)
+	tunDev, ifname, terr := e.plat.createTUN(mtu)
 	if terr != nil {
 		return fail(fmt.Errorf("wgengine: create tun: %w", terr))
 	}
@@ -164,19 +184,19 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 
 	// Route the transport's own packets around the tunnel BEFORE pointing the
 	// default route at the utun, so the handshake can actually leave the machine.
-	routeCleanup, rerr := installBypassRoutes(cfg.BypassHosts, cfg.Logf)
+	routeCleanup, rerr := e.plat.installBypassRoutes(cfg.BypassHosts, cfg.Logf)
 	if rerr != nil {
 		return fail(fmt.Errorf("wgengine: bypass routes: %w", rerr))
 	}
 	closers = append(closers, closerFunc(routeCleanup))
 
-	if err := configureInterface(ifname, cfg.WGAddr, mtu); err != nil {
+	if err := e.plat.configureInterface(ifname, cfg.WGAddr, mtu); err != nil {
 		return fail(fmt.Errorf("wgengine: configure %s: %w", ifname, err))
 	}
 	if err := dev.Up(); err != nil {
 		return fail(fmt.Errorf("wgengine: wireguard up: %w", err))
 	}
-	if err := routeDefaultVia(ifname, cfg.Logf); err != nil {
+	if err := e.plat.routeDefaultVia(ifname, cfg.Logf); err != nil {
 		return fail(fmt.Errorf("wgengine: default route: %w", err))
 	}
 
@@ -218,6 +238,20 @@ func (e *Engine) WaitDead(ctx context.Context) {
 	case <-done:
 	case <-ctx.Done():
 	}
+}
+
+// realPlatform wires the engine to the per-OS tun/routing helpers (netconfig_*.go).
+type realPlatform struct{}
+
+func (realPlatform) createTUN(mtu int) (tunDevice, string, error) { return createTUN(mtu) }
+func (realPlatform) configureInterface(ifname, cidr string, mtu int) error {
+	return configureInterface(ifname, cidr, mtu)
+}
+func (realPlatform) routeDefaultVia(ifname string, logf func(string, ...any)) error {
+	return routeDefaultVia(ifname, logf)
+}
+func (realPlatform) installBypassRoutes(hosts []string, logf func(string, ...any)) (func() error, error) {
+	return installBypassRoutes(hosts, logf)
 }
 
 type closerFunc func() error

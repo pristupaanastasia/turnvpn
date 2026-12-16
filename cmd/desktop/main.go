@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -56,77 +57,99 @@ type fileConfig struct {
 	Bypass      []string `json:"bypass"`
 }
 
-func main() {
-	log.SetFlags(0)
+// cliOpts is the parsed command line.
+type cliOpts struct {
+	fc                               fileConfig
+	genkey                           bool
+	configPath, stopFile, statusFile string
+}
 
-	genkey := flag.Bool("genkey", false, "print a fresh WireGuard keypair as \"<privHex> <pubHex>\" and exit (no root)")
-	configPath := flag.String("config", "", "load the whole config from this JSON file (GUI mode; keeps secrets off the command line)")
-	stopFile := flag.String("stopfile", "", "disconnect cleanly when this file appears (GUI control seam)")
-	statusFile := flag.String("statusfile", "", "write {pid,mode,iface,started} here while connected (GUI control seam)")
+// parseCLI parses args into options on a private FlagSet (so it is testable and does
+// not touch the global flag state).
+func parseCLI(args []string) (cliOpts, error) {
+	fs := flag.NewFlagSet("turnvpn-desktop", flag.ContinueOnError)
+	genkey := fs.Bool("genkey", false, "print a fresh WireGuard keypair as \"<privHex> <pubHex>\" and exit (no root)")
+	configPath := fs.String("config", "", "load the whole config from this JSON file (GUI mode; keeps secrets off the command line)")
+	stopFile := fs.String("stopfile", "", "disconnect cleanly when this file appears (GUI control seam)")
+	statusFile := fs.String("statusfile", "", "write {pid,mode,iface,started} here while connected (GUI control seam)")
 
-	mode := flag.String("mode", "direct", "transport: direct | call")
-	wgKey := flag.String("wg-key", env("TURNVPN_WG_KEY"), "this device's WireGuard private key (hex)")
-	wgServerPub := flag.String("wg-server-pub", env("TURNVPN_WG_SERVER_PUB"), "server's WireGuard public key (hex)")
-	wgAddr := flag.String("wg-addr", "10.6.0.2/32", "this device's tunnel address (CIDR)")
-	mtu := flag.Int("mtu", 1420, "tun MTU")
-	endpoint := flag.String("endpoint", "", "direct mode: VPS public wg0 endpoint host:port")
-	peer := flag.String("peer", "", "call mode: VPS exit host:port (DTLS listener)")
-	secret := flag.String("secret", env("TURNVPN_SECRET"), "call mode: DTLS shared secret")
-	identity := flag.String("identity", "", "call mode: PSK identity for a server keyring (optional)")
-	vkLink := flag.String("vk-link", "", "call mode: vk.ru/call/join/<token>")
-	token := flag.String("token", "", "call mode: per-call guest token (past the captcha)")
-	appKey := flag.String("app-key", "", "call mode: OK application key")
-	bypass := flag.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
-	flag.Parse()
-
-	if *genkey {
-		priv, pub, err := wgkey.Generate()
-		if err != nil {
-			log.Fatalf("turnvpn-desktop: genkey: %v", err)
-		}
-		fmt.Printf("%s %s\n", priv, pub)
-		return
+	mode := fs.String("mode", "direct", "transport: direct | call")
+	wgKey := fs.String("wg-key", env("TURNVPN_WG_KEY"), "this device's WireGuard private key (hex)")
+	wgServerPub := fs.String("wg-server-pub", env("TURNVPN_WG_SERVER_PUB"), "server's WireGuard public key (hex)")
+	wgAddr := fs.String("wg-addr", "10.6.0.2/32", "this device's tunnel address (CIDR)")
+	mtu := fs.Int("mtu", 1420, "tun MTU")
+	endpoint := fs.String("endpoint", "", "direct mode: VPS public wg0 endpoint host:port")
+	peer := fs.String("peer", "", "call mode: VPS exit host:port (DTLS listener)")
+	secret := fs.String("secret", env("TURNVPN_SECRET"), "call mode: DTLS shared secret")
+	identity := fs.String("identity", "", "call mode: PSK identity for a server keyring (optional)")
+	vkLink := fs.String("vk-link", "", "call mode: vk.ru/call/join/<token>")
+	token := fs.String("token", "", "call mode: per-call guest token (past the captcha)")
+	appKey := fs.String("app-key", "", "call mode: OK application key")
+	bypass := fs.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
+	if err := fs.Parse(args); err != nil {
+		return cliOpts{}, err
 	}
+	return cliOpts{
+		fc: fileConfig{
+			Mode: *mode, WGKey: *wgKey, WGServerPub: *wgServerPub, WGAddr: *wgAddr, MTU: *mtu,
+			Endpoint: *endpoint, Peer: *peer, Secret: *secret, Identity: *identity,
+			VKLink: *vkLink, Token: *token, AppKey: *appKey, Bypass: splitCSV(*bypass),
+		},
+		genkey:     *genkey,
+		configPath: *configPath,
+		stopFile:   *stopFile,
+		statusFile: *statusFile,
+	}, nil
+}
 
-	fc := fileConfig{
-		Mode: *mode, WGKey: *wgKey, WGServerPub: *wgServerPub, WGAddr: *wgAddr, MTU: *mtu,
-		Endpoint: *endpoint, Peer: *peer, Secret: *secret, Identity: *identity,
-		VKLink: *vkLink, Token: *token, AppKey: *appKey, Bypass: splitCSV(*bypass),
+// printKeypair writes a fresh WireGuard keypair as "<privHex> <pubHex>".
+func printKeypair(w io.Writer) error {
+	priv, pub, err := wgkey.Generate()
+	if err != nil {
+		return err
 	}
-	if *configPath != "" {
-		loaded, err := loadConfig(*configPath)
+	_, err = fmt.Fprintf(w, "%s %s\n", priv, pub)
+	return err
+}
+
+// resolveConfig returns the effective config: the config file if one was given, else
+// the flag-built one, with defaults applied.
+func resolveConfig(o cliOpts) (fileConfig, error) {
+	fc := o.fc
+	if o.configPath != "" {
+		loaded, err := loadConfig(o.configPath)
 		if err != nil {
-			log.Fatalf("turnvpn-desktop: config: %v", err)
+			return fileConfig{}, err
 		}
 		fc = loaded
 	}
-	if fc.MTU == 0 {
-		fc.MTU = 1420
+	return fc.withDefaults(), nil
+}
+
+func main() {
+	log.SetFlags(0)
+
+	opts, err := parseCLI(os.Args[1:])
+	if err != nil {
+		os.Exit(2)
 	}
-	if fc.WGAddr == "" {
-		fc.WGAddr = "10.6.0.2/32"
+	if opts.genkey {
+		if err := printKeypair(os.Stdout); err != nil {
+			log.Fatalf("turnvpn-desktop: genkey: %v", err)
+		}
+		return
+	}
+
+	fc, err := resolveConfig(opts)
+	if err != nil {
+		log.Fatalf("turnvpn-desktop: config: %v", err)
 	}
 
 	if os.Geteuid() != 0 {
 		log.Fatal("turnvpn-desktop: must run as root (creates a utun and edits routes); use sudo")
 	}
 
-	cfg := wgengine.Config{
-		Mode:           wgengine.Mode(fc.Mode),
-		WGPriv:         fc.WGKey,
-		WGServerPub:    fc.WGServerPub,
-		WGAddr:         fc.WGAddr,
-		MTU:            fc.MTU,
-		DirectEndpoint: fc.Endpoint,
-		Peer:           fc.Peer,
-		Secret:         fc.Secret,
-		Identity:       fc.Identity,
-		VKLink:         fc.VKLink,
-		Token:          fc.Token,
-		AppKey:         fc.AppKey,
-		BypassHosts:    bypassHosts(fc),
-		Logf:           func(f string, a ...any) { log.Printf(f, a...) },
-	}
+	cfg := fc.engineConfig(func(f string, a ...any) { log.Printf(f, a...) })
 
 	eng := wgengine.New()
 	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
@@ -135,8 +158,8 @@ func main() {
 		log.Fatalf("turnvpn-desktop: %v", err)
 	}
 	log.Printf("turnvpn-desktop: connected (%s) on %s — stop via signal or stopfile", cfg.Mode, eng.Iface())
-	writeStatus(*statusFile, fc.Mode, eng.Iface())
-	defer removeStatus(*statusFile)
+	writeStatus(opts.statusFile, fc.Mode, eng.Iface())
+	defer removeStatus(opts.statusFile)
 
 	// Disconnect cleanly on signal, on the GUI's stopfile, or if the tunnel dies.
 	sig := make(chan os.Signal, 1)
@@ -144,7 +167,7 @@ func main() {
 	dead := make(chan struct{})
 	go func() { eng.WaitDead(context.Background()); close(dead) }()
 
-	reason := waitForStop(sig, dead, *stopFile)
+	reason := waitForStop(sig, dead, opts.stopFile)
 	log.Printf("turnvpn-desktop: disconnecting (%s)", reason)
 	eng.Stop()
 }
@@ -168,6 +191,38 @@ func waitForStop(sig <-chan os.Signal, dead <-chan struct{}, stopFile string) st
 				return "stopfile"
 			}
 		}
+	}
+}
+
+// withDefaults fills the fields that have a sensible default when left empty.
+func (fc fileConfig) withDefaults() fileConfig {
+	if fc.MTU == 0 {
+		fc.MTU = 1420
+	}
+	if fc.WGAddr == "" {
+		fc.WGAddr = "10.6.0.2/32"
+	}
+	return fc
+}
+
+// engineConfig maps the on-disk config onto the engine's config, adding the
+// transport endpoint to the bypass list.
+func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
+	return wgengine.Config{
+		Mode:           wgengine.Mode(fc.Mode),
+		WGPriv:         fc.WGKey,
+		WGServerPub:    fc.WGServerPub,
+		WGAddr:         fc.WGAddr,
+		MTU:            fc.MTU,
+		DirectEndpoint: fc.Endpoint,
+		Peer:           fc.Peer,
+		Secret:         fc.Secret,
+		Identity:       fc.Identity,
+		VKLink:         fc.VKLink,
+		Token:          fc.Token,
+		AppKey:         fc.AppKey,
+		BypassHosts:    bypassHosts(fc),
+		Logf:           logf,
 	}
 }
 
