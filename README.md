@@ -40,7 +40,7 @@
 
 ---
 
-## Быстрый старт
+## Установка и настройка
 
 Весь путь: подними сервер на VPS → поставь приложение → впиши пару значений → подключись.
 
@@ -108,7 +108,7 @@ cd android && ./gradlew assembleDebug       # → APK (targetSdk 37); перек
 
 ---
 
-## Под капотом
+## Архитектура
 
 TURN-серверы за звонками VK — в белом списке (одобренному приложению они нужны).
 Они форвардят UDP на **один** привязанный к аллокации пир — если это VPS в открытом
@@ -256,7 +256,7 @@ and an **exit-country flag**. It does **not** hide the tunnel's existence — su
 heavy "call" traffic is visible to traffic analysis; encryption protects *what* you
 send, not *that* you tunnel.
 
-### Quick start
+### Install & set up
 
 1. **Server (VPS), Direct mode:** `sudo WG_KEY=wg.key WG_PEERS=peers WG_PUBLIC=1
    ./scripts/kernel-exit-setup.sh up` brings up `wg0` on `:51820` with the SSRF
