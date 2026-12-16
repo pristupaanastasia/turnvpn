@@ -52,9 +52,21 @@ class TurnvpnService : VpnService() {
                 // are IPv4) and apps fall back to IPv4 — but the real IPv6 address
                 // never leaks to the open internet.
                 .addAddress("fd00:6969:6969::2", 128)
-                .addDnsServer("1.1.1.1")
                 .addRoute("0.0.0.0", 0)
                 .addRoute("::", 0)
+            // DNS: user-configured (comma-separated) or 1.1.1.1 by default. Queries
+            // resolve through the tunnel, so no DNS leak; a configurable resolver
+            // helps when 1.1.1.1 is throttled/blocked.
+            val dnsList = Prefs.of(this).getString("dns", "").orEmpty()
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                .ifEmpty { listOf("1.1.1.1") }
+            for (d in dnsList) {
+                try {
+                    builder.addDnsServer(d)
+                } catch (_: Exception) {
+                    // invalid address — skip it
+                }
+            }
             // Keep this app out of the tunnel so control/credential traffic (and
             // loops) don't go through it.
             try {

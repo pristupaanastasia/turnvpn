@@ -17,6 +17,7 @@ import com.google.android.material.button.MaterialButton
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var endpoint: EditText
+    private lateinit var dns: EditText
     private lateinit var peer: EditText
     private lateinit var secret: EditText
     private lateinit var serverPub: EditText
@@ -28,6 +29,7 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
 
         endpoint = findViewById(R.id.wg_endpoint)
+        dns = findViewById(R.id.dns)
         peer = findViewById(R.id.peer)
         secret = findViewById(R.id.secret)
         serverPub = findViewById(R.id.server_pub)
@@ -62,6 +64,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun loadPrefs() {
         val p = Prefs.of(this)
         endpoint.setText(p.getString("wg_endpoint", ""))
+        dns.setText(p.getString("dns", ""))
         peer.setText(p.getString("peer", ""))
         secret.setText(p.getString("secret", ""))
         serverPub.setText(p.getString("server_pub", ""))
@@ -72,6 +75,7 @@ class SettingsActivity : AppCompatActivity() {
     private fun savePrefs() {
         Prefs.of(this).edit()
             .putString("wg_endpoint", endpoint.text.toString().trim())
+            .putString("dns", dns.text.toString().trim())
             .putString("peer", peer.text.toString().trim())
             .putString("secret", secret.text.toString().trim())
             .putString("server_pub", serverPub.text.toString().trim())
