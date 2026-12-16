@@ -8,22 +8,25 @@
 //	                turnvpn transport); survives whitelist-only shutdowns.
 //
 // It needs root (it creates a utun and edits the routing table) and currently runs
-// on macOS only. It is the headless core that the GUI app (Wails) drives; running it
-// directly is also the way to test a mode end-to-end before the GUI exists.
+// on macOS only. It is the headless core that the GUI app (desktop/, Wails) drives:
+// the GUI launches it once under an admin prompt and controls it afterwards through
+// the -stopfile / -statusfile seam, so no secret is ever passed on the command line
+// (the GUI writes a 0600 -config file) and disconnecting needs no second prompt.
 //
-// Example (direct):
+// Example (direct, manual):
 //
 //	sudo turnvpn-desktop -mode direct \
 //	  -endpoint 203.0.113.9:51820 -wg-addr 10.6.0.2/32 \
 //	  -wg-key <hex> -wg-server-pub <hex>
 //
-// Secrets (keys, DTLS secret, call token) are passed as flags or environment and are
-// never logged.
+// Key generation needs no root:  turnvpn-desktop -genkey  -> "<privHex> <pubHex>"
 package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
+	"fmt"
 	"log"
 	"os"
 	"os/signal"
@@ -32,49 +35,96 @@ import (
 	"time"
 
 	"github.com/pristupaanastasia/turnvpn/internal/wgengine"
+	"github.com/pristupaanastasia/turnvpn/internal/wgkey"
 )
+
+// fileConfig is the on-disk config the GUI writes (0600) so no secret reaches the
+// command line. Field names are snake_case to read well in the GUI's store.
+type fileConfig struct {
+	Mode        string   `json:"mode"`
+	WGKey       string   `json:"wg_key"`
+	WGServerPub string   `json:"wg_server_pub"`
+	WGAddr      string   `json:"wg_addr"`
+	MTU         int      `json:"mtu"`
+	Endpoint    string   `json:"endpoint"`
+	Peer        string   `json:"peer"`
+	Secret      string   `json:"secret"`
+	Identity    string   `json:"identity"`
+	VKLink      string   `json:"vk_link"`
+	Token       string   `json:"token"`
+	AppKey      string   `json:"app_key"`
+	Bypass      []string `json:"bypass"`
+}
 
 func main() {
 	log.SetFlags(0)
+
+	genkey := flag.Bool("genkey", false, "print a fresh WireGuard keypair as \"<privHex> <pubHex>\" and exit (no root)")
+	configPath := flag.String("config", "", "load the whole config from this JSON file (GUI mode; keeps secrets off the command line)")
+	stopFile := flag.String("stopfile", "", "disconnect cleanly when this file appears (GUI control seam)")
+	statusFile := flag.String("statusfile", "", "write {pid,mode,iface,started} here while connected (GUI control seam)")
 
 	mode := flag.String("mode", "direct", "transport: direct | call")
 	wgKey := flag.String("wg-key", env("TURNVPN_WG_KEY"), "this device's WireGuard private key (hex)")
 	wgServerPub := flag.String("wg-server-pub", env("TURNVPN_WG_SERVER_PUB"), "server's WireGuard public key (hex)")
 	wgAddr := flag.String("wg-addr", "10.6.0.2/32", "this device's tunnel address (CIDR)")
 	mtu := flag.Int("mtu", 1420, "tun MTU")
-
-	// Direct mode.
 	endpoint := flag.String("endpoint", "", "direct mode: VPS public wg0 endpoint host:port")
-
-	// Call mode.
 	peer := flag.String("peer", "", "call mode: VPS exit host:port (DTLS listener)")
 	secret := flag.String("secret", env("TURNVPN_SECRET"), "call mode: DTLS shared secret")
 	identity := flag.String("identity", "", "call mode: PSK identity for a server keyring (optional)")
 	vkLink := flag.String("vk-link", "", "call mode: vk.ru/call/join/<token>")
 	token := flag.String("token", "", "call mode: per-call guest token (past the captcha)")
 	appKey := flag.String("app-key", "", "call mode: OK application key")
-
 	bypass := flag.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
 	flag.Parse()
+
+	if *genkey {
+		priv, pub, err := wgkey.Generate()
+		if err != nil {
+			log.Fatalf("turnvpn-desktop: genkey: %v", err)
+		}
+		fmt.Printf("%s %s\n", priv, pub)
+		return
+	}
+
+	fc := fileConfig{
+		Mode: *mode, WGKey: *wgKey, WGServerPub: *wgServerPub, WGAddr: *wgAddr, MTU: *mtu,
+		Endpoint: *endpoint, Peer: *peer, Secret: *secret, Identity: *identity,
+		VKLink: *vkLink, Token: *token, AppKey: *appKey, Bypass: splitCSV(*bypass),
+	}
+	if *configPath != "" {
+		loaded, err := loadConfig(*configPath)
+		if err != nil {
+			log.Fatalf("turnvpn-desktop: config: %v", err)
+		}
+		fc = loaded
+	}
+	if fc.MTU == 0 {
+		fc.MTU = 1420
+	}
+	if fc.WGAddr == "" {
+		fc.WGAddr = "10.6.0.2/32"
+	}
 
 	if os.Geteuid() != 0 {
 		log.Fatal("turnvpn-desktop: must run as root (creates a utun and edits routes); use sudo")
 	}
 
 	cfg := wgengine.Config{
-		Mode:           wgengine.Mode(*mode),
-		WGPriv:         *wgKey,
-		WGServerPub:    *wgServerPub,
-		WGAddr:         *wgAddr,
-		MTU:            *mtu,
-		DirectEndpoint: *endpoint,
-		Peer:           *peer,
-		Secret:         *secret,
-		Identity:       *identity,
-		VKLink:         *vkLink,
-		Token:          *token,
-		AppKey:         *appKey,
-		BypassHosts:    bypassHosts(*bypass, *mode, *endpoint, *peer),
+		Mode:           wgengine.Mode(fc.Mode),
+		WGPriv:         fc.WGKey,
+		WGServerPub:    fc.WGServerPub,
+		WGAddr:         fc.WGAddr,
+		MTU:            fc.MTU,
+		DirectEndpoint: fc.Endpoint,
+		Peer:           fc.Peer,
+		Secret:         fc.Secret,
+		Identity:       fc.Identity,
+		VKLink:         fc.VKLink,
+		Token:          fc.Token,
+		AppKey:         fc.AppKey,
+		BypassHosts:    bypassHosts(fc),
 		Logf:           func(f string, a ...any) { log.Printf(f, a...) },
 	}
 
@@ -84,43 +134,104 @@ func main() {
 	if err := eng.Start(ctx, cfg); err != nil {
 		log.Fatalf("turnvpn-desktop: %v", err)
 	}
-	log.Printf("turnvpn-desktop: connected (%s) on %s — Ctrl-C to disconnect", cfg.Mode, eng.Iface())
+	log.Printf("turnvpn-desktop: connected (%s) on %s — stop via signal or stopfile", cfg.Mode, eng.Iface())
+	writeStatus(*statusFile, fc.Mode, eng.Iface())
+	defer removeStatus(*statusFile)
 
-	// Disconnect cleanly on signal or if the tunnel dies on its own.
+	// Disconnect cleanly on signal, on the GUI's stopfile, or if the tunnel dies.
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-	done := make(chan struct{})
-	go func() { eng.WaitDead(context.Background()); close(done) }()
-	select {
-	case <-sig:
-		log.Print("turnvpn-desktop: disconnecting")
-	case <-done:
-		log.Print("turnvpn-desktop: transport dropped")
-	}
+	dead := make(chan struct{})
+	go func() { eng.WaitDead(context.Background()); close(dead) }()
+
+	reason := waitForStop(sig, dead, *stopFile)
+	log.Printf("turnvpn-desktop: disconnecting (%s)", reason)
 	eng.Stop()
+}
+
+func waitForStop(sig <-chan os.Signal, dead <-chan struct{}, stopFile string) string {
+	var tick <-chan time.Time
+	if stopFile != "" {
+		_ = os.Remove(stopFile) // start clean; the GUI creates it to request stop
+		t := time.NewTicker(500 * time.Millisecond)
+		defer t.Stop()
+		tick = t.C
+	}
+	for {
+		select {
+		case <-sig:
+			return "signal"
+		case <-dead:
+			return "transport dropped"
+		case <-tick:
+			if _, err := os.Stat(stopFile); err == nil {
+				return "stopfile"
+			}
+		}
+	}
+}
+
+func loadConfig(path string) (fileConfig, error) {
+	var fc fileConfig
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return fc, err
+	}
+	if err := json.Unmarshal(b, &fc); err != nil {
+		return fc, fmt.Errorf("parse %s: %w", path, err)
+	}
+	return fc, nil
+}
+
+func writeStatus(path, mode, iface string) {
+	if path == "" {
+		return
+	}
+	b, _ := json.Marshal(struct {
+		PID     int    `json:"pid"`
+		Mode    string `json:"mode"`
+		Iface   string `json:"iface"`
+		Started string `json:"started"`
+	}{os.Getpid(), mode, iface, time.Now().UTC().Format(time.RFC3339)})
+	// World-readable: the GUI runs as the user, this process as root.
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		log.Printf("turnvpn-desktop: write statusfile: %v", err)
+	}
+}
+
+func removeStatus(path string) {
+	if path != "" {
+		_ = os.Remove(path)
+	}
 }
 
 func env(k string) string { return strings.TrimSpace(os.Getenv(k)) }
 
-// bypassHosts builds the route-around-the-tunnel list: whatever the user passed,
-// plus the transport's own endpoint (the VPS in direct mode, the explicit peer in
-// call mode — the TURN relay IP must be added by -bypass until the carrier reports
-// it). Empty entries are dropped.
-func bypassHosts(csv, mode, endpoint, peer string) []string {
+func splitCSV(csv string) []string {
 	var out []string
-	add := func(h string) {
+	for _, h := range strings.Split(csv, ",") {
 		if h = strings.TrimSpace(h); h != "" {
 			out = append(out, h)
 		}
 	}
-	for _, h := range strings.Split(csv, ",") {
-		add(h)
-	}
-	switch wgengine.Mode(mode) {
+	return out
+}
+
+// bypassHosts builds the route-around-the-tunnel list: whatever the config lists,
+// plus the transport's own endpoint (the VPS in direct mode, the explicit peer in
+// call mode — the TURN relay IP must be added explicitly until the carrier reports
+// it).
+func bypassHosts(fc fileConfig) []string {
+	out := append([]string(nil), fc.Bypass...)
+	switch wgengine.Mode(fc.Mode) {
 	case wgengine.ModeDirect:
-		add(endpoint)
+		if fc.Endpoint != "" {
+			out = append(out, fc.Endpoint)
+		}
 	case wgengine.ModeCall:
-		add(peer)
+		if fc.Peer != "" {
+			out = append(out, fc.Peer)
+		}
 	}
 	return out
 }

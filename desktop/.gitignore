@@ -1,0 +1,7 @@
+build/bin
+node_modules
+frontend/dist
+
+# stray dev-build binary + build cache
+/HolubVPN
+frontend/package.json.md5

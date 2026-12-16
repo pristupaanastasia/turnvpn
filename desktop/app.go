@@ -1,0 +1,262 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// App is the GUI controller. It owns no privileged state itself: the actual tunnel
+// runs in the turnvpn-desktop CLI as root (it creates a utun and edits routes). The
+// GUI launches that CLI once under a macOS admin prompt and then controls it through
+// a run directory — a 0600 session config (so no secret is passed on the command
+// line), a status file the CLI writes while up, and a stop file the GUI touches to
+// disconnect (so disconnecting needs no second admin prompt).
+type App struct {
+	ctx context.Context
+	dir string // ~/.holubvpn
+}
+
+// Config is the persisted client configuration, shared field-for-field with the
+// CLI's -config file (snake_case JSON). Secrets live here in plaintext under the
+// user's home; acceptable for a personal research tool, to be moved to the Keychain
+// later.
+type Config struct {
+	Mode        string `json:"mode"`          // "direct" | "call"
+	WGKey       string `json:"wg_key"`        // this device's private key (hex)
+	WGPub       string `json:"wg_pub"`        // this device's public key (hex, shown in UI)
+	WGServerPub string `json:"wg_server_pub"` // server public key (hex)
+	WGAddr      string `json:"wg_addr"`       // tunnel address CIDR
+	MTU         int    `json:"mtu"`
+
+	Endpoint string `json:"endpoint"` // direct: VPS public wg0 host:port
+
+	Peer     string `json:"peer"` // call: VPS exit host:port (DTLS)
+	Secret   string `json:"secret"`
+	Identity string `json:"identity"`
+	VKLink   string `json:"vk_link"`
+	Token    string `json:"token"`
+	AppKey   string `json:"app_key"`
+}
+
+// Status is what the UI polls.
+type Status struct {
+	Running bool   `json:"running"`
+	Mode    string `json:"mode"`
+	Iface   string `json:"iface"`
+	Started string `json:"started"`
+}
+
+func NewApp() *App { return &App{} }
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	home, _ := os.UserHomeDir()
+	a.dir = filepath.Join(home, ".holubvpn")
+	_ = os.MkdirAll(a.runDir(), 0o700)
+}
+
+func (a *App) runDir() string      { return filepath.Join(a.dir, "run") }
+func (a *App) configPath() string  { return filepath.Join(a.dir, "config.json") }
+func (a *App) sessionPath() string { return filepath.Join(a.runDir(), "session.json") }
+func (a *App) stopPath() string    { return filepath.Join(a.runDir(), "stop") }
+func (a *App) statusPath() string  { return filepath.Join(a.runDir(), "status.json") }
+func (a *App) logPath() string     { return filepath.Join(a.runDir(), "cli.log") }
+
+// GetConfig returns the saved config (with sensible defaults on first run).
+func (a *App) GetConfig() Config {
+	var c Config
+	if b, err := os.ReadFile(a.configPath()); err == nil {
+		_ = json.Unmarshal(b, &c)
+	}
+	if c.Mode == "" {
+		c.Mode = "direct"
+	}
+	if c.WGAddr == "" {
+		c.WGAddr = "10.6.0.2/32"
+	}
+	if c.MTU == 0 {
+		c.MTU = 1420
+	}
+	return c
+}
+
+// SaveConfig persists the config (0600 — it holds the private key and secret).
+func (a *App) SaveConfig(c Config) error {
+	if err := os.MkdirAll(a.dir, 0o700); err != nil {
+		return err
+	}
+	b, err := json.MarshalIndent(c, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(a.configPath(), b, 0o600)
+}
+
+// GenerateKeypair runs the CLI's keygen (no root) and returns "<privHex> <pubHex>".
+func (a *App) GenerateKeypair() (map[string]string, error) {
+	bin, err := a.binary()
+	if err != nil {
+		return nil, err
+	}
+	out, err := exec.Command(bin, "-genkey").Output()
+	if err != nil {
+		return nil, fmt.Errorf("genkey: %w", err)
+	}
+	parts := strings.Fields(strings.TrimSpace(string(out)))
+	if len(parts) != 2 {
+		return nil, fmt.Errorf("genkey: unexpected output")
+	}
+	return map[string]string{"priv": parts[0], "pub": parts[1]}, nil
+}
+
+// Status reports whether the tunnel is up, from the CLI's status file.
+func (a *App) Status() Status {
+	b, err := os.ReadFile(a.statusPath())
+	if err != nil {
+		return Status{Running: false}
+	}
+	var s Status
+	if err := json.Unmarshal(b, &s); err != nil {
+		return Status{Running: false}
+	}
+	s.Running = true
+	return s
+}
+
+// Connect starts the tunnel in the given mode (or the saved mode if empty). It
+// writes a 0600 session config, clears any stale stop file, and launches the CLI
+// once under an admin prompt. It returns after the CLI reports itself up (status
+// file appears) or a timeout, surfacing the CLI log on failure.
+func (a *App) Connect(mode string) error {
+	if a.Status().Running {
+		return fmt.Errorf("already connected")
+	}
+	bin, err := a.binary()
+	if err != nil {
+		return err
+	}
+	c := a.GetConfig()
+	if mode != "" {
+		c.Mode = mode
+	}
+	if c.Mode != "direct" && c.Mode != "call" {
+		return fmt.Errorf("pick a mode (direct or call)")
+	}
+	if c.WGKey == "" || c.WGServerPub == "" {
+		return fmt.Errorf("set your keys and the server key in Settings first")
+	}
+	if c.Mode == "direct" && c.Endpoint == "" {
+		return fmt.Errorf("direct mode needs the VPS endpoint in Settings")
+	}
+	if c.Mode == "call" && (c.Peer == "" || c.Secret == "" || c.Token == "") {
+		return fmt.Errorf("call mode needs the peer, secret and a fresh call token")
+	}
+
+	if err := os.MkdirAll(a.runDir(), 0o700); err != nil {
+		return err
+	}
+	_ = os.Remove(a.stopPath())
+	_ = os.Remove(a.statusPath())
+
+	sess, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(a.sessionPath(), sess, 0o600); err != nil {
+		return err
+	}
+
+	// One admin prompt: launch the CLI as root, backgrounded and detached, logging
+	// to the run dir. All paths are space-free (~/.holubvpn), single-quoted for the
+	// shell; the whole script is escaped for the AppleScript string literal.
+	script := fmt.Sprintf("nohup '%s' -config '%s' -stopfile '%s' -statusfile '%s' >'%s' 2>&1 &",
+		bin, a.sessionPath(), a.stopPath(), a.statusPath(), a.logPath())
+	osa := fmt.Sprintf("do shell script %q with administrator privileges", script)
+	if out, err := exec.Command("osascript", "-e", osa).CombinedOutput(); err != nil {
+		return fmt.Errorf("launch (admin): %v: %s", err, strings.TrimSpace(string(out)))
+	}
+
+	// Wait for the CLI to come up (handshake + routes take a moment).
+	deadline := time.Now().Add(40 * time.Second)
+	for time.Now().Before(deadline) {
+		if a.Status().Running {
+			return nil
+		}
+		time.Sleep(400 * time.Millisecond)
+	}
+	return fmt.Errorf("did not come up in time: %s", a.tailLog())
+}
+
+// Disconnect asks the running CLI to stop by touching the stop file (no admin
+// prompt), then waits for the status file to disappear.
+func (a *App) Disconnect() error {
+	if !a.Status().Running {
+		return nil
+	}
+	if err := os.WriteFile(a.stopPath(), []byte("stop\n"), 0o644); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if !a.Status().Running {
+			_ = os.Remove(a.stopPath())
+			return nil
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	return fmt.Errorf("did not stop in time")
+}
+
+// binary resolves the turnvpn-desktop CLI: an explicit override, then next to the
+// GUI executable (how the packaged .app ships it), then the user's go bin, then PATH.
+func (a *App) binary() (string, error) {
+	if p := strings.TrimSpace(os.Getenv("HOLUBVPN_DESKTOP_BIN")); p != "" {
+		if fileExists(p) {
+			return p, nil
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		cand := filepath.Join(filepath.Dir(exe), "turnvpn-desktop")
+		if fileExists(cand) {
+			return cand, nil
+		}
+		// Packaged macOS .app: Contents/MacOS/<gui> alongside the helper.
+		cand = filepath.Join(filepath.Dir(exe), "..", "Resources", "turnvpn-desktop")
+		if fileExists(cand) {
+			return filepath.Clean(cand), nil
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		cand := filepath.Join(home, "go", "bin", "turnvpn-desktop")
+		if fileExists(cand) {
+			return cand, nil
+		}
+	}
+	if p, err := exec.LookPath("turnvpn-desktop"); err == nil {
+		return p, nil
+	}
+	return "", fmt.Errorf("turnvpn-desktop helper not found (build it with scripts/build-desktop.sh)")
+}
+
+func (a *App) tailLog() string {
+	b, err := os.ReadFile(a.logPath())
+	if err != nil {
+		return "(no log)"
+	}
+	s := strings.TrimSpace(string(b))
+	if len(s) > 400 {
+		s = s[len(s)-400:]
+	}
+	return s
+}
+
+func fileExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && !fi.IsDir()
+}
