@@ -1,0 +1,249 @@
+// Package wgengine runs the computer-side WireGuard data plane on a real OS tun
+// device (a full-device VPN, unlike cmd/client's userspace-netstack SOCKS proxy),
+// with a pluggable transport so one binary serves both the "normal VPN" and the
+// "through a call" mode.
+//
+// The same wireguard-go device, utun, keypair and peer are used in both modes; only
+// the conn.Bind and the peer endpoint differ:
+//
+//   - ModeDirect — conn.NewDefaultBind(): WG's own UDP socket talks straight to the
+//     VPS's public wg0 port.
+//   - ModeCall   — wgbind over a carrier (PSK-DTLS through a VK TURN relay).
+//
+// Bringing the tunnel up also means owning the host's routing: the engine points the
+// default route at the utun and installs bypass host-routes so the transport's own
+// packets (the WireGuard endpoint, or the TURN relay) still leave via the physical
+// gateway instead of looping back into the tunnel. Tun creation and routing are
+// OS-specific (see netconfig_*.go); macOS is implemented, other OSes return an error.
+package wgengine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"sync"
+
+	"golang.zx2c4.com/wireguard/conn"
+	"golang.zx2c4.com/wireguard/device"
+
+	"github.com/pristupaanastasia/turnvpn/internal/carrier"
+	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
+)
+
+// Config is one tunnel bring-up.
+type Config struct {
+	Mode Mode
+
+	// WireGuard identity and peer (hex keys, as elsewhere in the project).
+	WGPriv      string // this device's private key
+	WGServerPub string // the VPS's public key
+	WGAddr      string // this device's tunnel address CIDR, e.g. "10.6.0.2/32"
+	MTU         int    // tun MTU (0 → default 1420)
+
+	// Direct mode: the VPS's public wg0 endpoint "host:port".
+	DirectEndpoint string
+
+	// Call mode: the turnvpn transport (TURN + PSK-DTLS).
+	Peer     string // VPS exit "host:port" (the DTLS listener), reached through TURN
+	Secret   string // DTLS PSK, must match the server
+	Identity string // PSK identity for a server keyring ("" = single-secret)
+	VKLink   string // vk.ru/call/join/<token>
+	Token    string // per-call guest token captured past the captcha
+	AppKey   string // OK application key (public web-client key)
+
+	// BypassHosts are hosts (or "host:port") whose traffic must leave via the
+	// physical gateway, never the tunnel — otherwise the transport's own packets
+	// loop. Direct mode must include the VPS; call mode must include the TURN relay.
+	BypassHosts []string
+
+	Logf func(string, ...any)
+}
+
+// Engine owns one running tunnel. It is safe for concurrent Start/Stop/Running.
+type Engine struct {
+	mu      sync.Mutex
+	dev     *device.Device
+	closers []io.Closer
+	ifname  string
+	running bool
+	logf    func(string, ...any)
+}
+
+// New returns an idle engine.
+func New() *Engine { return &Engine{logf: func(string, ...any) {}} }
+
+// Running reports whether a tunnel is up.
+func (e *Engine) Running() bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.running
+}
+
+// Iface returns the OS interface name of the running tunnel, or "".
+func (e *Engine) Iface() string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.ifname
+}
+
+func closeAll(cs []io.Closer) {
+	for i := len(cs) - 1; i >= 0; i-- {
+		_ = cs[i].Close()
+	}
+}
+
+// Start brings the tunnel up. It is an error to Start an already-running engine.
+func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.running {
+		return errors.New("wgengine: already running")
+	}
+	if cfg.Logf == nil {
+		cfg.Logf = func(string, ...any) {}
+	}
+	e.logf = cfg.Logf
+	mtu := cfg.MTU
+	if mtu == 0 {
+		mtu = 1420
+	}
+
+	uapi, err := buildUAPI(cfg.Mode, cfg.WGPriv, cfg.WGServerPub, cfg.DirectEndpoint)
+	if err != nil {
+		return err
+	}
+
+	// Select the transport bind. Everything opened here is torn down by closers on
+	// any later failure, newest first.
+	var (
+		bind    conn.Bind
+		closers []io.Closer
+	)
+	switch cfg.Mode {
+	case ModeDirect:
+		bind = conn.NewDefaultBind()
+	case ModeCall:
+		peerAddr, rerr := net.ResolveUDPAddr("udp4", cfg.Peer)
+		if rerr != nil {
+			return fmt.Errorf("wgengine: resolve peer %q: %w", cfg.Peer, rerr)
+		}
+		cc, cl, derr := carrier.Dial(ctx, carrier.Config{
+			Peer:     peerAddr,
+			Secret:   cfg.Secret,
+			Identity: cfg.Identity,
+			Creds:    carrier.TokenCreds(cfg.AppKey, cfg.VKLink, cfg.Token),
+			Logf:     cfg.Logf,
+		})
+		if derr != nil {
+			return derr
+		}
+		closers = cl
+		bind = wgbind.New(cc)
+	default:
+		return fmt.Errorf("wgengine: unknown mode %q", cfg.Mode)
+	}
+	fail := func(e error) error {
+		closeAll(closers)
+		return e
+	}
+
+	// Create the tun and configure WireGuard over the chosen bind.
+	tunDev, ifname, terr := createTUN(mtu)
+	if terr != nil {
+		return fail(fmt.Errorf("wgengine: create tun: %w", terr))
+	}
+	closers = append(closers, tunDev)
+
+	dev := device.NewDevice(tunDev, bind, device.NewLogger(device.LogLevelError, "wgengine "))
+	closers = append(closers, closerFunc(func() error { dev.Close(); return nil }))
+	if err := dev.IpcSet(uapi); err != nil {
+		return fail(fmt.Errorf("wgengine: wireguard config: %w", err))
+	}
+
+	// Route the transport's own packets around the tunnel BEFORE pointing the
+	// default route at the utun, so the handshake can actually leave the machine.
+	routeCleanup, rerr := installBypassRoutes(cfg.BypassHosts, cfg.Logf)
+	if rerr != nil {
+		return fail(fmt.Errorf("wgengine: bypass routes: %w", rerr))
+	}
+	closers = append(closers, closerFunc(routeCleanup))
+
+	if err := configureInterface(ifname, cfg.WGAddr, mtu); err != nil {
+		return fail(fmt.Errorf("wgengine: configure %s: %w", ifname, err))
+	}
+	if err := dev.Up(); err != nil {
+		return fail(fmt.Errorf("wgengine: wireguard up: %w", err))
+	}
+	if err := routeDefaultVia(ifname, cfg.Logf); err != nil {
+		return fail(fmt.Errorf("wgengine: default route: %w", err))
+	}
+
+	e.dev = dev
+	e.closers = closers
+	e.ifname = ifname
+	e.running = true
+	cfg.Logf("wgengine: up on %s (mode=%s)", ifname, cfg.Mode)
+	return nil
+}
+
+// Stop tears the tunnel and transport down. It is a no-op if not running.
+func (e *Engine) Stop() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.running {
+		return
+	}
+	closeAll(e.closers)
+	e.dev = nil
+	e.closers = nil
+	e.ifname = ""
+	e.running = false
+	e.logf("wgengine: stopped")
+}
+
+// WaitDead blocks until the running device dies on its own (e.g. the transport
+// dropped), or ctx is done. It returns immediately if not running.
+func (e *Engine) WaitDead(ctx context.Context) {
+	e.mu.Lock()
+	dev := e.dev
+	e.mu.Unlock()
+	if dev == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() { dev.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
+
+// hostIP extracts the bare IP string from "host" or "host:port", resolving a name.
+func hostIP(hostport string) (string, error) {
+	h := hostport
+	if host, _, err := net.SplitHostPort(hostport); err == nil {
+		h = host
+	}
+	if ip := net.ParseIP(h); ip != nil {
+		return ip.String(), nil
+	}
+	ips, err := net.LookupIP(h)
+	if err != nil {
+		return "", err
+	}
+	for _, ip := range ips {
+		if v4 := ip.To4(); v4 != nil {
+			return v4.String(), nil
+		}
+	}
+	if len(ips) > 0 {
+		return ips[0].String(), nil
+	}
+	return "", fmt.Errorf("wgengine: no address for %q", hostport)
+}
