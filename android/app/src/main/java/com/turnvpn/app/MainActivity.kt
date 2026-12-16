@@ -7,14 +7,17 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.net.VpnService
 import android.os.Bundle
+import android.view.View
 import android.view.animation.LinearInterpolator
 import android.widget.EditText
 import android.widget.ImageButton
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 
 // MainActivity is the per-session screen: set/refresh the VK call link + token and
 // connect. Everything you set once (VPS endpoint, shared secret, server WireGuard
@@ -25,7 +28,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var token: EditText
     private lateinit var connectBtn: MaterialButton
     private lateinit var disconnectBtn: MaterialButton
+    private lateinit var modeToggle: MaterialButtonToggleGroup
+    private lateinit var callFields: View
+    private lateinit var subtitle: TextView
     private var pulse: ObjectAnimator? = null
+
+    // mode is "direct" (plain WireGuard to the VPS) or "call" (WG over TURN).
+    private fun mode(): String = Prefs.of(this).getString("mode", "direct") ?: "direct"
 
     // VpnService.prepare consent dialog; on OK we launch the service.
     private val consent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
@@ -52,9 +61,22 @@ class MainActivity : AppCompatActivity() {
         token = findViewById(R.id.token)
         connectBtn = findViewById(R.id.connect)
         disconnectBtn = findViewById(R.id.disconnect)
+        modeToggle = findViewById(R.id.modeToggle)
+        callFields = findViewById(R.id.callFields)
+        subtitle = findViewById(R.id.subtitle)
 
         Prefs.ensureWgKeypair(this)
         loadPrefs()
+
+        // Reflect the saved mode, then persist + re-render on toggle.
+        modeToggle.check(if (mode() == "call") R.id.modeCall else R.id.modeDirect)
+        applyMode(mode())
+        modeToggle.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val m = if (checkedId == R.id.modeCall) "call" else "direct"
+            Prefs.of(this).edit().putString("mode", m).apply()
+            applyMode(m)
+        }
 
         findViewById<ImageButton>(R.id.settings).setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
@@ -102,14 +124,27 @@ class MainActivity : AppCompatActivity() {
         VpnState.errorListener = null
     }
 
-    // settingsReady checks the one-time config (in Settings) is filled before we try
-    // to connect, so the user gets a clear nudge instead of an opaque failure.
+    // applyMode shows the call-only fields and the subtitle for the active transport.
+    private fun applyMode(m: String) {
+        val call = m == "call"
+        callFields.visibility = if (call) View.VISIBLE else View.GONE
+        subtitle.text = if (call) "тоннель через TURN VK из белого списка" else "прямой WireGuard к VPS"
+    }
+
+    // settingsReady checks the one-time config (in Settings) is filled for the active
+    // mode before we connect, so the user gets a clear nudge instead of an opaque
+    // failure. Both modes need the WireGuard keys; direct also needs the VPS wg
+    // endpoint, call also needs the DTLS peer + secret.
     private fun settingsReady(): Boolean {
         val p = Prefs.of(this)
-        return !p.getString("peer", "").isNullOrBlank() &&
-            !p.getString("secret", "").isNullOrBlank() &&
-            !p.getString("server_pub", "").isNullOrBlank() &&
+        val haveWg = !p.getString("server_pub", "").isNullOrBlank() &&
             !p.getString("wgkey", "").isNullOrBlank()
+        return if (mode() == "direct") {
+            haveWg && !p.getString("wg_endpoint", "").isNullOrBlank()
+        } else {
+            haveWg && !p.getString("peer", "").isNullOrBlank() &&
+                !p.getString("secret", "").isNullOrBlank()
+        }
     }
 
     // render reflects the connection status in the Connect button: a calm violet
@@ -170,6 +205,8 @@ class MainActivity : AppCompatActivity() {
     private fun startVpn() {
         val p = Prefs.of(this)
         val intent = Intent(this, TurnvpnService::class.java)
+            .putExtra(TurnvpnService.EXTRA_MODE, mode())
+            .putExtra(TurnvpnService.EXTRA_ENDPOINT, p.getString("wg_endpoint", "").orEmpty().trim())
             .putExtra(TurnvpnService.EXTRA_PEER, p.getString("peer", "").orEmpty().trim())
             .putExtra(TurnvpnService.EXTRA_SECRET, p.getString("secret", "").orEmpty().trim())
             .putExtra(TurnvpnService.EXTRA_LINK, link.text.toString().trim())
