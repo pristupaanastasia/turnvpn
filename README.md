@@ -52,7 +52,13 @@ client B (WG key B) ─DTLS─► TURN relay #2 ─┘    key B → пир 10.6.
                    └───────────►  открытый интернет  ◄─────────┘
 ```
 
-Детали варианта B и его обязательный egress-фильтр — в `docs/kernel-exit.md`.
+**Защита от SSRF (на обоих выходах).** Клиент диктует `host:port`, поэтому выход
+обязан не дать туннелю достучаться до самого VPS и его внутренней сети. userspace —
+фильтрует цель в `net.Dial` ([`internal/wggw/guard.go`](internal/wggw/guard.go):
+loopback, RFC1918, link-local, cloud-metadata `169.254.169.254`, multicast
+заблокированы); kernel — nftables egress-дропом тех же диапазонов (в
+[`scripts/kernel-exit-setup.sh`](scripts/kernel-exit-setup.sh), обязателен). Это
+закрывает open-proxy/SSRF в хост VPS. Детали варианта B — в `docs/kernel-exit.md`.
 
 Креды для реле берём из дескриптора join'а реального звонка
 (`turn_server {username, credential, urls}`), который достаётся REST-цепочкой VK/OK
@@ -316,7 +322,15 @@ carrier is identical):
                    └───────────►  open internet  ◄─────────────┘
 ```
 
-Variant B and its mandatory egress filter are documented in `docs/kernel-exit.md`.
+**SSRF protection (both exits).** The client dictates `host:port`, so the exit must
+not let the tunnel reach the VPS host itself or its internal network. The userspace
+exit filters the target in `net.Dial`
+([`internal/wggw/guard.go`](internal/wggw/guard.go): loopback, RFC1918, link-local,
+the cloud-metadata `169.254.169.254`, multicast are blocked); the kernel exit drops
+the same ranges with an nftables egress filter (in
+[`scripts/kernel-exit-setup.sh`](scripts/kernel-exit-setup.sh), mandatory). This
+closes open-proxy / SSRF into the VPS host. Variant B details are in
+`docs/kernel-exit.md`.
 
 Relay credentials come from a real call's join descriptor
 (`turn_server {username, credential, urls}`), fetched via the VK/OK REST chain
