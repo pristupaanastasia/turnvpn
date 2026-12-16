@@ -232,10 +232,11 @@ func (e *Engine) WaitDead(ctx context.Context) {
 	if dev == nil {
 		return
 	}
-	done := make(chan struct{})
-	go func() { dev.Wait(); close(done) }()
+	// device.Wait() RETURNS a channel that is closed when the device stops; it does
+	// not block. Receive from it (don't just call and discard, or WaitDead returns
+	// instantly and tears the tunnel down the moment it comes up).
 	select {
-	case <-done:
+	case <-dev.Wait():
 	case <-ctx.Done():
 	}
 }

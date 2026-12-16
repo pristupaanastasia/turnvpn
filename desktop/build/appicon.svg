@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b9bff"/>
+      <stop offset="1" stop-color="#2f62e6"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <g fill="#ffffff">
+    <!-- tail: forked, to the left -->
+    <path d="M430 560 L250 520 L330 580 L250 640 L430 612 Z"/>
+    <!-- body: angled teardrop -->
+    <ellipse cx="520" cy="566" rx="210" ry="100" transform="rotate(-16 520 566)"/>
+    <!-- head -->
+    <circle cx="712" cy="474" r="66"/>
+    <!-- raised wing -->
+    <path d="M470 548
+             C 470 420 560 338 690 338
+             C 596 372 548 452 548 552 Z"/>
+    <!-- beak -->
+    <path d="M770 462 L838 478 L772 500 Z" fill="#ffd24a"/>
+  </g>
+  <!-- eye -->
+  <circle cx="724" cy="462" r="13" fill="#2f62e6"/>
+</svg>

@@ -173,9 +173,12 @@ func (a *App) Connect(mode string) error {
 	}
 
 	// One admin prompt: launch the CLI as root, backgrounded and detached, logging
-	// to the run dir. All paths are space-free (~/.holubvpn), single-quoted for the
+	// to the run dir. All three streams are redirected and stdin comes from
+	// /dev/null, so `do shell script` returns immediately while the child keeps
+	// running — nohup is both unnecessary and fails under osascript ("can't detach
+	// from console"). Paths are space-free (~/.holubvpn), single-quoted for the
 	// shell; the whole script is escaped for the AppleScript string literal.
-	script := fmt.Sprintf("nohup '%s' -config '%s' -stopfile '%s' -statusfile '%s' >'%s' 2>&1 &",
+	script := fmt.Sprintf("'%s' -config '%s' -stopfile '%s' -statusfile '%s' >'%s' 2>&1 </dev/null &",
 		bin, a.sessionPath(), a.stopPath(), a.statusPath(), a.logPath())
 	osa := fmt.Sprintf("do shell script %q with administrator privileges", script)
 	if out, err := exec.Command("osascript", "-e", osa).CombinedOutput(); err != nil {
