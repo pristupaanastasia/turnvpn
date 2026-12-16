@@ -23,6 +23,12 @@
 #   EGRESS_IF  WAN interface           (default: auto from the default route)
 #   WG_KEY     server private key: a file, or the hex key in the env var itself
 #   WG_PEERS   peers file, "pubkey allowed-ip" per line (same format as -wg-peers)
+#   WG_PUBLIC  open WG_PORT in the firewall for DIRECT clients (default 1)
+#
+# The one wg0 serves BOTH client transports (dual-mode): a plain-WireGuard client
+# reaches it on the public WG_PORT ("direct"), and the DTLS/TURN relay reaches the
+# same wg0 over loopback ("call"). Same peers, same exit. Set WG_PUBLIC=0 to keep
+# wg0 call-only (no public port), matching the loopback-only e2e setup.
 set -euo pipefail
 
 WG_IF="${WG_IF:-wg0}"
@@ -111,6 +117,21 @@ EOF
 		iptables -C FORWARD -o "$WG_IF" -j ACCEPT 2>/dev/null || iptables -I FORWARD -o "$WG_IF" -j ACCEPT
 		echo "iptables FORWARD opened for $WG_IF (ufw-compatible)"
 	fi
+
+	# 6. Open WG_PORT for DIRECT clients (plain WireGuard straight to wg0). The
+	#    call-mode DTLS relay reaches wg0 over loopback and needs no public port;
+	#    this rule is the one extra thing that lets direct-mode clients connect.
+	#    WG_PUBLIC=0 keeps wg0 call-only.
+	if [ "${WG_PUBLIC:-1}" = "1" ]; then
+		if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+			ufw allow "$WG_PORT"/udp >/dev/null && echo "ufw: opened $WG_PORT/udp (direct clients)"
+		elif command -v iptables >/dev/null 2>&1; then
+			iptables -C INPUT -p udp --dport "$WG_PORT" -j ACCEPT 2>/dev/null || iptables -I INPUT -p udp --dport "$WG_PORT" -j ACCEPT
+			echo "iptables: opened $WG_PORT/udp on INPUT (direct clients)"
+		fi
+	else
+		echo "WG_PUBLIC=0: wg0 stays call-only (loopback), no public port opened"
+	fi
 	echo "up. start the relay:  turnvpn-server -exit kernel -wg-port $WG_PORT ..."
 }
 
@@ -120,9 +141,13 @@ down() {
 	if command -v iptables >/dev/null 2>&1; then
 		iptables -D FORWARD -i "$WG_IF" -j ACCEPT 2>/dev/null || true
 		iptables -D FORWARD -o "$WG_IF" -j ACCEPT 2>/dev/null || true
+		iptables -D INPUT -p udp --dport "$WG_PORT" -j ACCEPT 2>/dev/null || true
+	fi
+	if command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q "Status: active"; then
+		ufw delete allow "$WG_PORT"/udp >/dev/null 2>&1 || true
 	fi
 	ip link del "$WG_IF" 2>/dev/null || true
-	echo "down: removed $WG_IF, nft table inet/$NFT_TABLE and FORWARD rules (ip_forward left as-is)"
+	echo "down: removed $WG_IF, nft table inet/$NFT_TABLE, FORWARD + WG_PORT rules (ip_forward left as-is)"
 }
 
 case "${1:-}" in
