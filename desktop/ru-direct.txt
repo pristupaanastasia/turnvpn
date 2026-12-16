@@ -1,0 +1,34 @@
+# ru-direct.txt — destinations routed AROUND the tunnel (split tunnel) when
+# "Российские сервисы напрямую" is on. One entry per line: a CIDR (kept as-is) or
+# a hostname (resolved to a /32 at connect). Lines starting with # are comments.
+#
+# This is a STARTER list of a few major providers' well-known public ranges plus
+# some service hostnames — NOT a complete map of "all Russian IPs". Extend it with
+# whatever you need (your bank, your region's provider). A hostname is resolved once
+# at connect, so a service behind a big CDN is better pinned by CIDR.
+
+# --- Yandex (search, mail, maps, disk) ---
+5.255.192.0/18
+77.88.0.0/18
+87.250.224.0/19
+213.180.192.0/19
+93.158.0.0/16
+
+# --- VK / Mail.ru group ---
+87.240.0.0/16
+95.142.192.0/20
+217.20.144.0/20
+# VK.com login/CDN hostnames (resolved at connect)
+vk.com
+login.vk.com
+
+# --- Gosuslugi / gov ---
+gosuslugi.ru
+www.gosuslugi.ru
+mos.ru
+
+# --- Banks (pin by hostname; add your bank's CIDRs if you know them) ---
+online.sberbank.ru
+www.sberbank.ru
+tinkoff.ru
+www.tinkoff.ru

@@ -93,6 +93,24 @@ func TestAddrOf(t *testing.T) {
 	}
 }
 
+func TestBypassDest(t *testing.T) {
+	// CIDR kept as-is.
+	if got, err := bypassDest("77.88.0.0/18"); err != nil || got != "77.88.0.0/18" {
+		t.Errorf("bypassDest(cidr) = %q, %v", got, err)
+	}
+	// Host/host:port resolved to /32.
+	if got, err := bypassDest("203.0.113.9:51820"); err != nil || got != "203.0.113.9/32" {
+		t.Errorf("bypassDest(host:port) = %q, %v", got, err)
+	}
+	if got, err := bypassDest("203.0.113.9"); err != nil || got != "203.0.113.9/32" {
+		t.Errorf("bypassDest(ip) = %q, %v", got, err)
+	}
+	// IPv6 CIDR rejected (IPv4 routes only here).
+	if _, err := bypassDest("2001:db8::/32"); err == nil {
+		t.Error("bypassDest(ipv6 cidr): want error")
+	}
+}
+
 func TestInstallBypassRoutesEmptyIsNoop(t *testing.T) {
 	// No hosts means no gateway lookup and no route changes — a clean no-op cleanup.
 	cleanup, err := installBypassRoutes(nil, func(string, ...any) {})

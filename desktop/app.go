@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +11,25 @@ import (
 	"strings"
 	"time"
 )
+
+// ruDirectList is the bundled split-tunnel list (CIDRs + hostnames) routed around
+// the tunnel when SplitRU is on. Editable at desktop/ru-direct.txt.
+//
+//go:embed ru-direct.txt
+var ruDirectList string
+
+// parseRUList returns the non-comment, non-empty entries of the bundled list.
+func parseRUList() []string {
+	var out []string
+	for _, line := range strings.Split(ruDirectList, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return out
+}
 
 // App is the GUI controller. It owns no privileged state itself: the actual tunnel
 // runs in the turnvpn-desktop CLI as root (it creates a utun and edits routes). The
@@ -42,6 +62,9 @@ type Config struct {
 	VKLink   string `json:"vk_link"`
 	Token    string `json:"token"`
 	AppKey   string `json:"app_key"`
+
+	SplitRU     bool     `json:"split_ru"`     // route Russian services around the tunnel
+	BypassCIDRs []string `json:"bypass_cidrs"` // filled from the bundled list at connect
 }
 
 // Status is what the UI polls.
@@ -163,6 +186,13 @@ func (a *App) Connect(mode string) error {
 	}
 	_ = os.Remove(a.stopPath())
 	_ = os.Remove(a.statusPath())
+
+	// Expand the split-tunnel list into the session only when enabled.
+	if c.SplitRU {
+		c.BypassCIDRs = parseRUList()
+	} else {
+		c.BypassCIDRs = nil
+	}
 
 	sess, err := json.Marshal(c)
 	if err != nil {

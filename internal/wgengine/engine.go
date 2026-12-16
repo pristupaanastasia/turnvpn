@@ -63,6 +63,13 @@ type Config struct {
 	// loop. Direct mode must include the VPS; call mode must include the TURN relay.
 	BypassHosts []string
 
+	// BypassCIDRs are destination networks (e.g. "77.88.0.0/18") routed around the
+	// tunnel via the physical gateway — a destination-based split tunnel. Used to
+	// keep Russian services reaching the internet on the local IP while everything
+	// else goes through the VPS. macOS can't split by app (that needs a Network
+	// Extension), so split is by destination here.
+	BypassCIDRs []string
+
 	Logf func(string, ...any)
 }
 
@@ -182,9 +189,13 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 		return fail(fmt.Errorf("wgengine: wireguard config: %w", err))
 	}
 
-	// Route the transport's own packets around the tunnel BEFORE pointing the
-	// default route at the utun, so the handshake can actually leave the machine.
-	routeCleanup, rerr := e.plat.installBypassRoutes(cfg.BypassHosts, cfg.Logf)
+	// Route the transport's own packets AND the split-tunnel destinations around
+	// the tunnel BEFORE pointing the default route at the utun, so the handshake can
+	// leave the machine and the bypassed networks keep using the local IP.
+	bypass := make([]string, 0, len(cfg.BypassHosts)+len(cfg.BypassCIDRs))
+	bypass = append(bypass, cfg.BypassHosts...)
+	bypass = append(bypass, cfg.BypassCIDRs...)
+	routeCleanup, rerr := e.plat.installBypassRoutes(bypass, cfg.Logf)
 	if rerr != nil {
 		return fail(fmt.Errorf("wgengine: bypass routes: %w", rerr))
 	}

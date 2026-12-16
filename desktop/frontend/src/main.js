@@ -113,6 +113,10 @@ function settings() {
       </header>
       <div class="sub">задаётся один раз</div>
       <div class="scroll">
+        <label class="chk"><input type="checkbox" id="f_split_ru" ${cfg.split_ru ? 'checked' : ''}/>
+          <span>Российские сервисы напрямую (мимо VPN)</span></label>
+        <div class="chk-hint">Трафик к российским подсетям идёт в обход туннеля. Список — в desktop/ru-direct.txt.</div>
+
         <div class="section-label">Прямой режим</div>
         ${f('endpoint', 'VPS WireGuard endpoint (host:port)', { ph: '203.0.113.9:51820' })}
 
@@ -170,6 +174,8 @@ function collect() {
     if (!el) continue;
     cfg[k] = k === 'mtu' ? (parseInt(el.value, 10) || 1420) : el.value.trim();
   }
+  const sr = document.getElementById('f_split_ru');
+  if (sr) cfg.split_ru = sr.checked;
 }
 
 /* ---------------- helpers ---------------- */

@@ -55,6 +55,7 @@ type fileConfig struct {
 	Token       string   `json:"token"`
 	AppKey      string   `json:"app_key"`
 	Bypass      []string `json:"bypass"`
+	BypassCIDRs []string `json:"bypass_cidrs"`
 }
 
 // cliOpts is the parsed command line.
@@ -86,6 +87,7 @@ func parseCLI(args []string) (cliOpts, error) {
 	token := fs.String("token", "", "call mode: per-call guest token (past the captcha)")
 	appKey := fs.String("app-key", "", "call mode: OK application key")
 	bypass := fs.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
+	bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated CIDRs routed around the tunnel (split tunnel, e.g. Russian subnets)")
 	if err := fs.Parse(args); err != nil {
 		return cliOpts{}, err
 	}
@@ -93,7 +95,8 @@ func parseCLI(args []string) (cliOpts, error) {
 		fc: fileConfig{
 			Mode: *mode, WGKey: *wgKey, WGServerPub: *wgServerPub, WGAddr: *wgAddr, MTU: *mtu,
 			Endpoint: *endpoint, Peer: *peer, Secret: *secret, Identity: *identity,
-			VKLink: *vkLink, Token: *token, AppKey: *appKey, Bypass: splitCSV(*bypass),
+			VKLink: *vkLink, Token: *token, AppKey: *appKey,
+			Bypass: splitCSV(*bypass), BypassCIDRs: splitCSV(*bypassCIDRs),
 		},
 		genkey:     *genkey,
 		configPath: *configPath,
@@ -222,6 +225,7 @@ func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
 		Token:          fc.Token,
 		AppKey:         fc.AppKey,
 		BypassHosts:    bypassHosts(fc),
+		BypassCIDRs:    fc.BypassCIDRs,
 		Logf:           logf,
 	}
 }

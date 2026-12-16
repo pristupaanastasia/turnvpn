@@ -55,11 +55,12 @@ func routeDefaultVia(ifname string, logf func(string, ...any)) error {
 	return nil
 }
 
-// installBypassRoutes pins each transport host to the physical gateway so the
-// tunnel's own carrier packets do not loop back through the tunnel. The returned
-// cleanup removes exactly the routes it added.
-func installBypassRoutes(hosts []string, logf func(string, ...any)) (func() error, error) {
-	if len(hosts) == 0 {
+// installBypassRoutes pins each destination to the physical gateway so it does not
+// go through the tunnel. An entry is either a CIDR ("77.88.0.0/18" — a split-tunnel
+// network, routed as-is) or a host / "host:port" (a transport endpoint, resolved to
+// a /32). The returned cleanup removes exactly the routes it added.
+func installBypassRoutes(dests []string, logf func(string, ...any)) (func() error, error) {
+	if len(dests) == 0 {
 		return func() error { return nil }, nil
 	}
 	gw, err := defaultGateway()
@@ -68,30 +69,47 @@ func installBypassRoutes(hosts []string, logf func(string, ...any)) (func() erro
 	}
 	var added []string
 	cleanup := func() error {
-		for _, ip := range added {
-			_ = run("route", "-q", "-n", "delete", "-inet", ip+"/32")
+		for _, dst := range added {
+			_ = run("route", "-q", "-n", "delete", "-inet", dst)
 		}
 		return nil
 	}
 	seen := map[string]bool{}
-	for _, h := range hosts {
-		ip, err := hostIP(h)
+	for _, d := range dests {
+		dst, err := bypassDest(d)
 		if err != nil {
 			_ = cleanup()
-			return nil, fmt.Errorf("resolve bypass host %q: %w", h, err)
+			return nil, fmt.Errorf("bypass dest %q: %w", d, err)
 		}
-		if seen[ip] {
+		if seen[dst] {
 			continue
 		}
-		seen[ip] = true
-		if err := run("route", "-q", "-n", "add", "-inet", ip+"/32", gw); err != nil {
+		seen[dst] = true
+		if err := run("route", "-q", "-n", "add", "-inet", dst, gw); err != nil {
 			_ = cleanup()
-			return nil, fmt.Errorf("bypass route for %s: %w", ip, err)
+			return nil, fmt.Errorf("bypass route for %s: %w", dst, err)
 		}
-		added = append(added, ip)
-		logf("wgengine: bypass %s via %s", ip, gw)
+		added = append(added, dst)
+		logf("wgengine: bypass %s via %s", dst, gw)
 	}
 	return cleanup, nil
+}
+
+// bypassDest normalizes a bypass entry to a route destination: a CIDR is kept as-is
+// (an IPv6 CIDR is skipped — this installs IPv4 routes only), a host or "host:port"
+// is resolved to a "<ip>/32".
+func bypassDest(d string) (string, error) {
+	if _, ipnet, err := net.ParseCIDR(d); err == nil {
+		if ipnet.IP.To4() == nil {
+			return "", fmt.Errorf("ipv6 CIDR not supported: %s", d)
+		}
+		return d, nil
+	}
+	ip, err := hostIP(d)
+	if err != nil {
+		return "", err
+	}
+	return ip + "/32", nil
 }
 
 // defaultGateway returns the current IPv4 default gateway from `route -n get default`.
