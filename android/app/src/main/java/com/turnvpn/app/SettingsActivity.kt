@@ -16,6 +16,8 @@ import com.google.android.material.button.MaterialButton
 // screen keeps only the per-session call fields.
 class SettingsActivity : AppCompatActivity() {
 
+    private lateinit var endpoint: EditText
+    private lateinit var dns: EditText
     private lateinit var peer: EditText
     private lateinit var secret: EditText
     private lateinit var serverPub: EditText
@@ -26,6 +28,8 @@ class SettingsActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_settings)
 
+        endpoint = findViewById(R.id.wg_endpoint)
+        dns = findViewById(R.id.dns)
         peer = findViewById(R.id.peer)
         secret = findViewById(R.id.secret)
         serverPub = findViewById(R.id.server_pub)
@@ -35,6 +39,9 @@ class SettingsActivity : AppCompatActivity() {
         Prefs.ensureWgKeypair(this)
         loadPrefs()
 
+        findViewById<MaterialButton>(R.id.pickApps).setOnClickListener {
+            startActivity(android.content.Intent(this, AppsActivity::class.java))
+        }
         findViewById<MaterialButton>(R.id.copyPubkey).setOnClickListener {
             val pub = Prefs.of(this).getString("wgpub", "").orEmpty()
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
@@ -56,6 +63,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun loadPrefs() {
         val p = Prefs.of(this)
+        endpoint.setText(p.getString("wg_endpoint", ""))
+        dns.setText(p.getString("dns", ""))
         peer.setText(p.getString("peer", ""))
         secret.setText(p.getString("secret", ""))
         serverPub.setText(p.getString("server_pub", ""))
@@ -65,6 +74,8 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun savePrefs() {
         Prefs.of(this).edit()
+            .putString("wg_endpoint", endpoint.text.toString().trim())
+            .putString("dns", dns.text.toString().trim())
             .putString("peer", peer.text.toString().trim())
             .putString("secret", secret.text.toString().trim())
             .putString("server_pub", serverPub.text.toString().trim())

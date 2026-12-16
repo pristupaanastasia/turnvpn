@@ -16,6 +16,9 @@ import android.widget.Toast
 // person solves the captcha, the app only reads the resulting token.
 class CaptchaActivity : Activity() {
 
+    @Volatile
+    private var currentUrl = ""
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,9 +50,15 @@ class CaptchaActivity : Activity() {
         }
         web.addJavascriptInterface(Bridge(), "AndroidBridge")
         web.webViewClient = object : WebViewClient() {
+            override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
+                currentUrl = url
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
-                // Arm the token hook on every page (lobby, then the joined call).
-                view.evaluateJavascript(HOOK_JS, null)
+                currentUrl = url
+                // Arm the token hook only on VK origins — never inject our bridge hook
+                // into a page that a redirect may have taken off vk.ru/vk.com.
+                if (isVkOrigin(url)) view.evaluateJavascript(HOOK_JS, null)
             }
         }
         web.loadUrl("https://vk.ru/call/join/$link")
@@ -60,6 +69,9 @@ class CaptchaActivity : Activity() {
         @JavascriptInterface
         fun onToken(token: String) {
             if (token.isBlank()) return
+            // Only accept a token from a VK-origin page, so a page reached by an
+            // off-site redirect can't feed us one through the bridge.
+            if (!isVkOrigin(currentUrl)) return
             runOnUiThread {
                 setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_TOKEN, token))
                 finish()
@@ -70,6 +82,15 @@ class CaptchaActivity : Activity() {
     companion object {
         const val EXTRA_LINK = "link"
         const val EXTRA_TOKEN = "token"
+
+        // isVkOrigin is true only for https pages on vk.ru / vk.com (and subdomains).
+        fun isVkOrigin(url: String): Boolean {
+            val u = try { android.net.Uri.parse(url) } catch (_: Exception) { return false }
+            if (!u.scheme.equals("https", true)) return false
+            val host = u.host?.lowercase() ?: return false
+            return host == "vk.ru" || host.endsWith(".vk.ru") ||
+                host == "vk.com" || host.endsWith(".vk.com")
+        }
 
         // Injected hook: patch XMLHttpRequest.prototype (+ fetch) and extract the
         // anonymToken from the vchat.joinConversationByLink fb.do request, then pass

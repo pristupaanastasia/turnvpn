@@ -5,3 +5,8 @@
 /app/libs/
 /captures/
 *.apk
+
+# release signing (never commit keys)
+keystore.properties
+*.jks
+*.keystore

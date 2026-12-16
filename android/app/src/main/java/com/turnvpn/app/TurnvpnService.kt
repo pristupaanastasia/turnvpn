@@ -37,20 +37,51 @@ class TurnvpnService : VpnService() {
     private fun startVpn(intent: Intent) {
         var goFd = -1
         try {
+            val mode = intent.getStringExtra(EXTRA_MODE)?.ifBlank { null } ?: "direct"
             val wgAddr = intent.getStringExtra(EXTRA_WGADDR)?.ifBlank { null } ?: DEFAULT_WGADDR
+            // Direct WireGuard has no encapsulation, so it keeps a normal MTU; in call
+            // mode WireGuard rides inside DTLS inside a TURN datagram, so the inner MTU
+            // is kept small to leave room for all of it.
+            val mtu = if (mode == "call") 1280 else 1420
             val builder = Builder()
                 .setSession("turnvpn")
-                // WireGuard rides inside DTLS inside a TURN datagram, so keep the inner
-                // MTU small to leave room for all the encapsulation.
-                .setMtu(1280)
+                .setMtu(mtu)
                 .addAddress(wgAddr, 32)
-                .addDnsServer("1.1.1.1")
+                // IPv6 leak guard: capture all IPv6 into the tunnel too. The exit is
+                // IPv4-only, so these are dropped at the server (the peer's allowed-ips
+                // are IPv4) and apps fall back to IPv4 — but the real IPv6 address
+                // never leaks to the open internet.
+                .addAddress("fd00:6969:6969::2", 128)
                 .addRoute("0.0.0.0", 0)
+                .addRoute("::", 0)
+            // DNS: user-configured (comma-separated) or 1.1.1.1 by default. Queries
+            // resolve through the tunnel, so no DNS leak; a configurable resolver
+            // helps when 1.1.1.1 is throttled/blocked.
+            val dnsList = Prefs.of(this).getString("dns", "").orEmpty()
+                .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                .ifEmpty { listOf("1.1.1.1") }
+            for (d in dnsList) {
+                try {
+                    builder.addDnsServer(d)
+                } catch (_: Exception) {
+                    // invalid address — skip it
+                }
+            }
             // Keep this app out of the tunnel so control/credential traffic (and
             // loops) don't go through it.
             try {
                 builder.addDisallowedApplication(packageName)
             } catch (_: Exception) {
+            }
+            // Split tunnel: apps the user chose to keep off the VPN (e.g. Russian
+            // apps that only work from a local IP) egress normally even while the
+            // tunnel is up.
+            for (pkg in Prefs.of(this).getStringSet("bypass_apps", emptySet()).orEmpty()) {
+                try {
+                    builder.addDisallowedApplication(pkg)
+                } catch (_: Exception) {
+                    // app not installed anymore — skip
+                }
             }
 
             val pfd = builder.establish() ?: throw IllegalStateException("establish() returned null")
@@ -62,19 +93,30 @@ class TurnvpnService : VpnService() {
             // close ours — no ownership clash.
             goFd = pfd.dup().detachFd()
 
-            Turnvpn.start(
-                goFd.toLong(),
-                1280L,
-                intent.getStringExtra(EXTRA_PEER) ?: "",
-                intent.getStringExtra(EXTRA_SECRET) ?: "",
-                intent.getStringExtra(EXTRA_LINK) ?: "",
-                intent.getStringExtra(EXTRA_TOKEN) ?: "",
-                intent.getStringExtra(EXTRA_APPKEY) ?: DEFAULT_APPKEY,
-                intent.getStringExtra(EXTRA_WGKEY) ?: "",
-                intent.getStringExtra(EXTRA_WGSERVERPUB) ?: "",
-                wgAddr,
-                intent.getStringExtra(EXTRA_IDENTITY) ?: "",
-            )
+            if (mode == "direct") {
+                Turnvpn.startDirect(
+                    goFd.toLong(),
+                    mtu.toLong(),
+                    intent.getStringExtra(EXTRA_ENDPOINT) ?: "",
+                    intent.getStringExtra(EXTRA_WGKEY) ?: "",
+                    intent.getStringExtra(EXTRA_WGSERVERPUB) ?: "",
+                    wgAddr,
+                )
+            } else {
+                Turnvpn.start(
+                    goFd.toLong(),
+                    mtu.toLong(),
+                    intent.getStringExtra(EXTRA_PEER) ?: "",
+                    intent.getStringExtra(EXTRA_SECRET) ?: "",
+                    intent.getStringExtra(EXTRA_LINK) ?: "",
+                    intent.getStringExtra(EXTRA_TOKEN) ?: "",
+                    intent.getStringExtra(EXTRA_APPKEY) ?: DEFAULT_APPKEY,
+                    intent.getStringExtra(EXTRA_WGKEY) ?: "",
+                    intent.getStringExtra(EXTRA_WGSERVERPUB) ?: "",
+                    wgAddr,
+                    intent.getStringExtra(EXTRA_IDENTITY) ?: "",
+                )
+            }
             goFd = -1 // ownership handed to Go; the engine closes it on Stop()
             Log.i(TAG, "turnvpn started")
             VpnState.set(VpnState.S.ON)
@@ -144,6 +186,8 @@ class TurnvpnService : VpnService() {
     companion object {
         private const val TAG = "turnvpn"
         const val ACTION_STOP = "com.turnvpn.app.STOP"
+        const val EXTRA_MODE = "mode"
+        const val EXTRA_ENDPOINT = "endpoint"
         const val EXTRA_PEER = "peer"
         const val EXTRA_SECRET = "secret"
         const val EXTRA_LINK = "link"

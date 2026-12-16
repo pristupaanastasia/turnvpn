@@ -3,7 +3,18 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <!-- targetSdk 34+: a foreground service needs a declared type; a VPN tunnel has
+         no dedicated type, so it uses specialUse (no Play review for sideload). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- See launchable apps for the split-tunnel picker (no QUERY_ALL_PACKAGES). -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -29,6 +40,11 @@
             android:label="Настройки" />
 
         <activity
+            android:name=".AppsActivity"
+            android:exported="false"
+            android:label="Мимо VPN" />
+
+        <activity
             android:name=".CaptchaActivity"
             android:exported="false"
             android:label="Solve captcha / join call" />
@@ -36,10 +52,14 @@
         <service
             android:name=".TurnvpnService"
             android:exported="false"
+            android:foregroundServiceType="specialUse"
             android:permission="android.permission.BIND_VPN_SERVICE">
             <intent-filter>
                 <action android:name="android.net.VpnService" />
             </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="VPN tunnel (WireGuard over the user's own server)" />
         </service>
     </application>
 </manifest>

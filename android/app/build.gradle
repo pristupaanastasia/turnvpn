@@ -1,25 +1,50 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android'
+    // AGP 9 provides built-in Kotlin support; applying the separate
+    // org.jetbrains.kotlin.android plugin conflicts (duplicate 'kotlin' extension).
+}
+
+// Release signing is read from keystore.properties (gitignored) if present; create
+// it with: storeFile=/path/to/holubvpn.jks, storePassword=..., keyAlias=...,
+// keyPassword=... . Without it, a release build falls back to the debug key so the
+// build still works for personal use.
+def keystorePropsFile = rootProject.file("keystore.properties")
+def keystoreProps = new Properties()
+if (keystorePropsFile.exists()) {
+    keystoreProps.load(new FileInputStream(keystorePropsFile))
 }
 
 android {
     namespace 'com.turnvpn.app'
-    compileSdk 34
+    compileSdk 37
 
     defaultConfig {
         applicationId "com.turnvpn.app"
         minSdk 24
-        targetSdk 33
+        targetSdk 37
         versionCode 1
         versionName "0.1"
-        // The gomobile .aar ships arm64 only (see scripts/build.sh in turnvpn).
-        ndk { abiFilters 'arm64-v8a' }
+        // 64- and 32-bit ARM; the .aar must be built for both (scripts/build.sh aar).
+        ndk { abiFilters 'arm64-v8a', 'armeabi-v7a' }
+    }
+
+    signingConfigs {
+        if (keystorePropsFile.exists()) {
+            release {
+                storeFile file(keystoreProps['storeFile'])
+                storePassword keystoreProps['storePassword']
+                keyAlias keystoreProps['keyAlias']
+                keyPassword keystoreProps['keyPassword']
+            }
+        }
     }
 
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig keystorePropsFile.exists() ? signingConfigs.release : signingConfigs.debug
         }
     }
 
@@ -27,9 +52,12 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = '17'
-    }
+}
+
+// AGP 9 built-in Kotlin: configure the JVM target via the top-level kotlin {} block
+// instead of the removed android.kotlinOptions.
+kotlin {
+    jvmToolchain(17)
 }
 
 base {

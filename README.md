@@ -188,11 +188,69 @@ QUIC/HTTP-3 и прочий UDP идут через туннель наравн�
   `-wg-addr`). Дополнительно можно включить per-client DTLS-доступ: на сервере
   `-keyring file` (строки `identity secret`), у клиента `-identity <id>`.
 
-## Android
+## Клиентские приложения (macOS + Android)
 
-Нативное приложение **HolubVPN** (Kotlin + `VpnService`, Go-ядро через gomobile
-`.aar`: WireGuard на tun → туннель) — в каталоге [`android/`](android/README.md):
-там сборка APK, запуск и оговорки. DNS идёт через туннель по TCP автоматически.
+Кроме CLI (`cmd/client`, SOCKS5) есть GUI-приложения **HolubVPN** с одинаковой
+логикой: **дуал-мод** (переключатель транспорта), **флажок страны выхода**,
+**сплит-туннель**.
+
+**Транспорт — сменный, один переключатель:**
+- **Прямой** — обычный WireGuard прямо на публичный порт VPS. Быстрый; когда сеть
+  не ограничена.
+- **Через звонок** — WireGuard поверх PSK-DTLS через TURN-реле VK. Переживает
+  whitelist-шатдауны; нужен живой call-token (капча — человек).
+
+Оба режима — один и тот же `wireguard-go`/`.aar` на одном tun с одними ключами;
+на сервере оба приходят в один kernel `wg0`.
+
+### macOS (десктоп)
+
+Wails-приложение ([`desktop/`](desktop/)) + привилегированный хелпер
+([`cmd/desktop`](cmd/desktop/)): `wireguard-go` на реальном `utun`, весь трафик
+устройства. GUI (под юзером) запускает хелпер (под root) одним admin-промптом;
+отключение — мгновенное.
+
+```sh
+go install github.com/wailsapp/wails/v2/cmd/wails@v2.10.1
+./scripts/build-desktop.sh                 # → desktop/build/bin/HolubVPN.app
+open desktop/build/bin/HolubVPN.app
+```
+
+Настройка (⚙): `endpoint` VPS, `server public key` (hex), свой ключ устройства
+(генерится в приложении; публичную половину добавь в peers сервера). **Сплит-туннель
+по гео:** тумблер «Российские сервисы напрямую» — весь RU-трафик (полная RU-гео-база
++ домены из [`desktop/ru-direct.txt`](desktop/ru-direct.txt)) идёт мимо туннеля.
+
+> macOS не рисует системный VPN-ключик в менюбаре — его даёт только Network
+> Extension; наш подход (`wireguard-go` на `utun`) работает, но без этого значка.
+
+### Android
+
+Нативное приложение ([`android/`](android/README.md), Kotlin + `VpnService`,
+Go-ядро через gomobile `.aar`): WireGuard на tun, весь трафик устройства. Те же два
+режима. **Сплит-туннель по приложениям:** Настройки → «Приложения мимо VPN» —
+отмечаешь приложения (напр. банки, госуслуги, VK), и они идут мимо VPN даже когда он
+включён. Плюс: **настраиваемый DNS**, флажок страны, **IPv6-leak-guard**
+(`::/0` заворачивается в туннель), секреты и приватный WG-ключ в Keystore.
+
+```sh
+./scripts/build.sh aar                      # gomobile .aar (arm64 + armeabi-v7a)
+cd android && ./gradlew assembleDebug       # → APK, targetSdk 37
+# release (R8 + своя подпись из keystore.properties): ./gradlew assembleRelease
+```
+
+### Быстрый сервер для «Прямого» режима
+
+Проще всего — kernel-WireGuard напрямую (без звонка/капчи):
+
+```sh
+sudo WG_KEY=/path/wg.key WG_PEERS=/path/peers WG_PUBLIC=1 \
+  ./scripts/kernel-exit-setup.sh up         # wg0 + nft SSRF-фильтр + NAT + открытый порт
+```
+
+В приложении: `endpoint` `<VPS>:51820`, `server public key` (hex), режим «Прямой».
+Один `wg0` обслуживает и «Прямой» (публичный порт), и «Через звонок» (DTLS-релей по
+loopback) — общие пиры, один выход.
 
 ## Статус
 
@@ -387,11 +445,32 @@ the exit).
   `-wg-addr`). You can also layer per-client DTLS access: `-keyring file` on the
   server (`identity secret` lines) and `-identity <id>` on the client.
 
-## Android
+## Client apps (macOS + Android)
 
-The native Android app **HolubVPN** (Kotlin + `VpnService`, Go core bound through a
-gomobile `.aar`: WireGuard on the tun → our tunnel) lives in
-[`android/`](android/README.md), with its own build & run notes.
+Besides the CLI (`cmd/client`, SOCKS5), there are **HolubVPN** GUI apps with the same
+logic: **dual transport** (one toggle), an **exit-country flag**, and a **split
+tunnel**. The two modes — **Direct** (plain WireGuard to the VPS's public port) and
+**Through a call** (WireGuard over PSK-DTLS through a VK TURN relay) — drive the same
+`wireguard-go` on one tun; on the server both land in one kernel `wg0`.
+
+**macOS** — a Wails app ([`desktop/`](desktop/)) plus a privileged helper
+([`cmd/desktop`](cmd/desktop/)) running `wireguard-go` on a real `utun` (whole-device).
+Build: `./scripts/build-desktop.sh` → `desktop/build/bin/HolubVPN.app`. In Settings:
+the VPS endpoint, the server public key (hex), and this device's key (generated
+in-app; add its public half to the server's peers). Split tunnel by geo: the "Russian
+services direct" toggle routes all RU traffic (full RU geo list + domains from
+[`desktop/ru-direct.txt`](desktop/ru-direct.txt)) around the tunnel. (macOS shows no
+menu-bar VPN key — that needs a Network Extension.)
+
+**Android** — a native app ([`android/`](android/README.md), Kotlin + `VpnService`,
+Go `.aar`). Same two modes, plus **per-app split tunnel** (Settings → "Apps outside
+the VPN" — tick banks, gov apps, etc. and they bypass the VPN), configurable DNS, the
+country flag, and an IPv6 leak guard. Build: `./scripts/build.sh aar` then
+`cd android && ./gradlew assembleDebug` (arm64 + armeabi-v7a, targetSdk 37).
+
+**Quick server for Direct mode:** `sudo WG_KEY=… WG_PEERS=… WG_PUBLIC=1
+./scripts/kernel-exit-setup.sh up` stands up `wg0` with the SSRF filter, NAT and an
+open port; point the app's endpoint at `<VPS>:51820`.
 
 ## Status
 

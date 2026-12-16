@@ -27,7 +27,7 @@ aar)
 	command -v gomobile >/dev/null || { echo "gomobile not found: go install golang.org/x/mobile/cmd/gomobile@latest" >&2; exit 1; }
 	: "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}"
 	mkdir -p android/app/libs
-	gomobile bind -target=android/arm64 -androidapi 21 -javapkg com.turnvpn \
+	gomobile bind -target=android/arm64,android/arm -androidapi 21 -javapkg com.turnvpn \
 		-ldflags="-checklinkname=0" -o android/app/libs/turnvpn.aar ./mobile
 	echo "done -> android/app/libs/turnvpn.aar"
 	exit 0

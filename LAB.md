@@ -6,6 +6,73 @@
 
 ---
 
+## 2026-12-16 — 🏁 Android dual-mode: Direct WG ЖИВОЙ e2e на эмуляторе ✅
+
+**Stage:** Android-клиент / dual-mode транспорт · **Verdict:** ✅ Direct-режим на Android доказан, прод не тронут
+
+- **Tried:** добавил в Android тот же дуал-мод, что на десктопе — `mobile.StartDirect`
+  (обычный WG на публичный `wg0`, `conn.NewDefaultBind`, без TURN/DTLS), тумблер
+  «Прямой ↔ Через звонок» + поле endpoint в настройках. Пересобрал `.aar` (gomobile)
+  и APK. На VPS поднял **второй тестовый** `wgtest2` на `:51830`, подсеть
+  `10.6.0.0/24` (под дефолтный адрес клиента `10.6.0.2`), своя nft-таблица
+  `turnvpn2`, свой тестовый серверный ключ. Прод `:56000` и `wgtest` (десктоп, 10.7)
+  не трогал. Настройки аппки заполнил автоматом через UI (endpoint + server_pub),
+  режим Прямой, Connect.
+- **Result:** `wg show wgtest2` — handshake, `transfer 44.7 KiB recv / 612 KiB sent`,
+  endpoint = IP хоста эмулятора. `api.ipify.org` в браузере эмулятора →
+  **<VPS>** (VPS). В статус-баре Android виден ключик VPN (VpnService его
+  рисует — в отличие от userspace-utun на macOS).
+- **Находки (по ходу, в кнопку не заложено):** (1) nft-таблица в скрипте была
+  хардкод `turnvpn` → два инстанса конфликтовали; сделал `NFT_TABLE` env-настраиваемым.
+  (2) `ip link set <wg> up` падал «Address already in use» — на деле listen-порт был
+  занят **чужим процессом** (`vpsecho`), сменил порт. (3) `ip addr add` сразу после
+  `ip link add` на WG-интерфейсе гонится — добавил паузу в скрипт.
+- **Evidence:** скриншот эмулятора (ipify = VPS), `wg show wgtest2` (handshake +
+  transfer), bounds полей из `uiautomator dump` (автозаполнение).
+- **Conclusion:** оба клиента (десктоп + Android) теперь дуал-мод, один сервер `wg0`
+  обслуживает direct (публичный порт) и call (DTLS-релей loopback) — транспорт
+  сменный без изменения протокола.
+- **Next:** live Call-режим на Android/десктопе через реальный TURN VK (свежий токен);
+  промоут одного `wg0` с публичным портом в прод; авто-fallback direct↔call.
+
+---
+
+## 2026-12-16 — 🏁 Desktop dual-mode: Direct WG ЖИВОЙ e2e на macOS ✅
+
+**Stage:** Desktop-клиент / dual-mode транспорт · **Verdict:** ✅ Direct-режим доказан вживую, прод не тронут
+
+- **Tried:** собрал десктоп-клиента с **сменным транспортом** (`internal/wgengine`:
+  один `wireguard-go` на реальном `utun`, bind сменный — Direct = обычный WG,
+  Call = `wgbind` через DTLS/TURN) + GUI на Wails (HolubVPN) + headless-хелпер
+  `cmd/desktop` под root. На VPS поднял **тестовый** kernel `wgtest` на `:51821`,
+  подсеть `10.7.0.0/24`, **отдельным тестовым серверным ключом** (прод-ключ не
+  переиспользовал), публичный порт открыт в ufw. Прод userspace `:56000` не трогал.
+  Клиент — свежая client-пара ключей, пир добавлен на `wgtest`. Запуск — через GUI
+  (osascript admin-промпт), режим **Direct**.
+- **Result:** туннель поднялся на `utun` c `inet 10.7.0.2`; egress мака
+  `<local-IP> → <VPS>`; geo = 🇫🇷 Франция/Contabo (это VPS). На сервере
+  `wg show wgtest`: `latest handshake ~1 min`, `transfer 269.9 KiB recv / 641.9 KiB
+  sent`, endpoint = реальный IP клиента. Отключение через stop-файл — без второго
+  пароля; egress вернулся к ISP, `utun` снят.
+- **Находки (баги, пофикшены по ходу):** (1) `device.Wait()` в wireguard-go
+  **возвращает канал**, а не блокирует — вызов как блокирующего ронял туннель сразу
+  после подъёма («transport dropped»); фикс — `<-dev.Wait()`. (2) `nohup` под
+  `osascript do shell script` падает («can't detach from console») — хелпер не
+  стартовал; фикс — убрать `nohup`, редирект всех трёх потоков + `</dev/null &`.
+- **Evidence:** `cli.log` (`up on utunN`), `api.ipify.org`, `ip-api.com` (FR),
+  `wg show wgtest` (handshake+transfer), `ifconfig` (inet 10.7.0.2 ↔ его исчезновение).
+- **Conclusion:** один kernel `wg0` обслуживает оба транспорта (direct публичным
+  портом + call через DTLS-релей по loopback) — сменный транспорт на клиенте без
+  изменения протокола, как и `-exit` на сервере. Direct-ветка дуал-мода — рабочая.
+- **Next:** live-прогон **Call**-режима на десктопе (через реальный TURN VK, свежий
+  токен); нативный менюбар-ключик = Network Extension (нужен Apple Dev account);
+  промоут одного `wg0` с публичным портом в прод.
+
+**Ограничение:** `wireguard-go` на `utun` не даёт системного VPN-ключика в менюбаре
+macOS (его рисует только Network Extension) — это принятый trade-off, не баг.
+
+---
+
 ## 2026-11-19 — 🏁 Вариант B (kernel-exit) ЖИВОЙ e2e через реальный TURN VK ✅
 
 **Stage:** Server scaling / exit-plane B · **Verdict:** ✅ kernel-exit доказан вживую, прод не тронут

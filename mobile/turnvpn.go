@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
 
 	"github.com/pristupaanastasia/turnvpn/internal/carrier"
@@ -107,6 +108,59 @@ func Start(tunFd, mtu int, peer, secret, vkLink, token, appKey, wgKey, wgServerP
 
 	state.dev = dev
 	state.closers = closers
+	state.running = true
+	return nil
+}
+
+// StartDirect brings up the VPN in DIRECT mode: a plain WireGuard tunnel straight to
+// the VPS's public wg0 endpoint, with no TURN relay and no DTLS carrier. It is the
+// fast path for when the network is not restricted (the "через звонок" transport is
+// Start above). The app is kept out of the tunnel by the VpnService
+// (addDisallowedApplication), so WireGuard's own UDP socket egresses normally.
+//
+//	tunFd       — the VpnService tun file descriptor (an independent dup; see Kotlin)
+//	mtu         — the tun MTU (direct can use a larger MTU than call: no encapsulation)
+//	endpoint    — the VPS public wg0 "host:port"
+//	wgKey       — this device's WireGuard private key (hex)
+//	wgServerPub — the server's WireGuard public key (hex)
+//	wgAddr      — this device's WireGuard tunnel address (e.g. "10.6.0.2")
+func StartDirect(tunFd, mtu int, endpoint, wgKey, wgServerPub, wgAddr string) error {
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.running {
+		return errors.New("turnvpn: already running")
+	}
+	if endpoint == "" {
+		return errors.New("turnvpn: direct mode requires a VPS endpoint (host:port)")
+	}
+
+	tunDev, err := makeTUN(tunFd, mtu)
+	if err != nil {
+		return err
+	}
+
+	dev := device.NewDevice(tunDev, conn.NewDefaultBind(), device.NewLogger(device.LogLevelError, "turnvpn "))
+	uapi := fmt.Sprintf(""+
+		"private_key=%s\n"+
+		"listen_port=0\n"+
+		"replace_peers=true\n"+
+		"public_key=%s\n"+
+		"endpoint=%s\n"+
+		"allowed_ip=0.0.0.0/0\n"+
+		"allowed_ip=::/0\n"+
+		"persistent_keepalive_interval=25\n",
+		wgKey, wgServerPub, endpoint)
+	if err := dev.IpcSet(uapi); err != nil {
+		dev.Close()
+		return fmt.Errorf("turnvpn: wireguard config: %w", err)
+	}
+	if err := dev.Up(); err != nil {
+		dev.Close()
+		return fmt.Errorf("turnvpn: wireguard up: %w", err)
+	}
+
+	state.dev = dev
+	state.closers = nil
 	state.running = true
 	return nil
 }
