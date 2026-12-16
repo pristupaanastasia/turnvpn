@@ -181,7 +181,33 @@ func (a *App) ExitCountry() string {
 	if json.Unmarshal(body, &r) != nil || r.Country == "" {
 		return ""
 	}
-	return strings.TrimSpace(flagEmoji(r.CountryCode) + " " + r.Country)
+	return strings.TrimSpace(flagEmoji(r.CountryCode) + " " + ruCountry(r.CountryCode, r.Country))
+}
+
+// ruCountryNames maps ISO country codes to Russian names (common exit countries);
+// anything else falls back to the geo service's English name.
+var ruCountryNames = map[string]string{
+	"FR": "Франция", "DE": "Германия", "NL": "Нидерланды", "FI": "Финляндия",
+	"SE": "Швеция", "GB": "Великобритания", "US": "США", "RU": "Россия",
+	"UA": "Украина", "PL": "Польша", "CZ": "Чехия", "AT": "Австрия",
+	"CH": "Швейцария", "IT": "Италия", "ES": "Испания", "PT": "Португалия",
+	"RO": "Румыния", "BG": "Болгария", "LT": "Литва", "LV": "Латвия",
+	"EE": "Эстония", "NO": "Норвегия", "DK": "Дания", "IE": "Ирландия",
+	"BE": "Бельгия", "HU": "Венгрия", "GR": "Греция", "TR": "Турция",
+	"CA": "Канада", "JP": "Япония", "SG": "Сингапур", "HK": "Гонконг",
+	"AU": "Австралия", "IN": "Индия", "BR": "Бразилия", "KZ": "Казахстан",
+	"AM": "Армения", "GE": "Грузия", "AZ": "Азербайджан", "MD": "Молдова",
+	"BY": "Беларусь", "RS": "Сербия", "HR": "Хорватия", "SI": "Словения",
+	"SK": "Словакия", "LU": "Люксембург", "IS": "Исландия", "AE": "ОАЭ",
+	"IL": "Израиль", "CN": "Китай", "KR": "Южная Корея", "MX": "Мексика",
+	"ZA": "ЮАР", "CY": "Кипр", "MT": "Мальта",
+}
+
+func ruCountry(cc, fallback string) string {
+	if n, ok := ruCountryNames[strings.ToUpper(cc)]; ok {
+		return n
+	}
+	return fallback
 }
 
 // flagEmoji turns a 2-letter ISO country code into its flag emoji.

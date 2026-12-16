@@ -252,11 +252,33 @@ class MainActivity : AppCompatActivity() {
             val j = org.json.JSONObject(body)
             val country = j.optString("country", "")
             val cc = j.optString("country_code", "")
-            if (country.isNotBlank()) "через ${flagEmoji(cc)} $country".trim() else "Подключено"
+            if (country.isNotBlank()) "через ${flagEmoji(cc)} ${ruCountry(cc, country)}".trim() else "Подключено"
         } catch (e: Exception) {
             "Подключено"
         }
     }
+
+    // ruCountry maps an ISO country code to its Russian name (common exit
+    // countries), falling back to the geo service's English name.
+    private val ruCountryNames = mapOf(
+        "FR" to "Франция", "DE" to "Германия", "NL" to "Нидерланды", "FI" to "Финляндия",
+        "SE" to "Швеция", "GB" to "Великобритания", "US" to "США", "RU" to "Россия",
+        "UA" to "Украина", "PL" to "Польша", "CZ" to "Чехия", "AT" to "Австрия",
+        "CH" to "Швейцария", "IT" to "Италия", "ES" to "Испания", "PT" to "Португалия",
+        "RO" to "Румыния", "BG" to "Болгария", "LT" to "Литва", "LV" to "Латвия",
+        "EE" to "Эстония", "NO" to "Норвегия", "DK" to "Дания", "IE" to "Ирландия",
+        "BE" to "Бельгия", "HU" to "Венгрия", "GR" to "Греция", "TR" to "Турция",
+        "CA" to "Канада", "JP" to "Япония", "SG" to "Сингапур", "HK" to "Гонконг",
+        "AU" to "Австралия", "IN" to "Индия", "BR" to "Бразилия", "KZ" to "Казахстан",
+        "AM" to "Армения", "GE" to "Грузия", "AZ" to "Азербайджан", "MD" to "Молдова",
+        "BY" to "Беларусь", "RS" to "Сербия", "HR" to "Хорватия", "SI" to "Словения",
+        "SK" to "Словакия", "LU" to "Люксембург", "IS" to "Исландия", "AE" to "ОАЭ",
+        "IL" to "Израиль", "CN" to "Китай", "KR" to "Южная Корея", "MX" to "Мексика",
+        "ZA" to "ЮАР", "CY" to "Кипр", "MT" to "Мальта",
+    )
+
+    private fun ruCountry(cc: String, fallback: String): String =
+        ruCountryNames[cc.uppercase()] ?: fallback
 
     // flagEmoji turns a 2-letter ISO country code into its flag emoji (regional
     // indicator pair), e.g. "DE" -> 🇩🇪.
