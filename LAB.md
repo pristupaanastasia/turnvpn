@@ -6,6 +6,37 @@
 
 ---
 
+## 2026-12-16 — 🏁 Android dual-mode: Direct WG ЖИВОЙ e2e на эмуляторе ✅
+
+**Stage:** Android-клиент / dual-mode транспорт · **Verdict:** ✅ Direct-режим на Android доказан, прод не тронут
+
+- **Tried:** добавил в Android тот же дуал-мод, что на десктопе — `mobile.StartDirect`
+  (обычный WG на публичный `wg0`, `conn.NewDefaultBind`, без TURN/DTLS), тумблер
+  «Прямой ↔ Через звонок» + поле endpoint в настройках. Пересобрал `.aar` (gomobile)
+  и APK. На VPS поднял **второй тестовый** `wgtest2` на `:51830`, подсеть
+  `10.6.0.0/24` (под дефолтный адрес клиента `10.6.0.2`), своя nft-таблица
+  `turnvpn2`, свой тестовый серверный ключ. Прод `:56000` и `wgtest` (десктоп, 10.7)
+  не трогал. Настройки аппки заполнил автоматом через UI (endpoint + server_pub),
+  режим Прямой, Connect.
+- **Result:** `wg show wgtest2` — handshake, `transfer 44.7 KiB recv / 612 KiB sent`,
+  endpoint = IP хоста эмулятора. `api.ipify.org` в браузере эмулятора →
+  **<VPS>** (VPS). В статус-баре Android виден ключик VPN (VpnService его
+  рисует — в отличие от userspace-utun на macOS).
+- **Находки (по ходу, в кнопку не заложено):** (1) nft-таблица в скрипте была
+  хардкод `turnvpn` → два инстанса конфликтовали; сделал `NFT_TABLE` env-настраиваемым.
+  (2) `ip link set <wg> up` падал «Address already in use» — на деле listen-порт был
+  занят **чужим процессом** (`vpsecho`), сменил порт. (3) `ip addr add` сразу после
+  `ip link add` на WG-интерфейсе гонится — добавил паузу в скрипт.
+- **Evidence:** скриншот эмулятора (ipify = VPS), `wg show wgtest2` (handshake +
+  transfer), bounds полей из `uiautomator dump` (автозаполнение).
+- **Conclusion:** оба клиента (десктоп + Android) теперь дуал-мод, один сервер `wg0`
+  обслуживает direct (публичный порт) и call (DTLS-релей loopback) — транспорт
+  сменный без изменения протокола.
+- **Next:** live Call-режим на Android/десктопе через реальный TURN VK (свежий токен);
+  промоут одного `wg0` с публичным портом в прод; авто-fallback direct↔call.
+
+---
+
 ## 2026-12-16 — 🏁 Desktop dual-mode: Direct WG ЖИВОЙ e2e на macOS ✅
 
 **Stage:** Desktop-клиент / dual-mode транспорт · **Verdict:** ✅ Direct-режим доказан вживую, прод не тронут

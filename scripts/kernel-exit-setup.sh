@@ -35,7 +35,9 @@ WG_IF="${WG_IF:-wg0}"
 WG_PORT="${WG_PORT:-51820}"
 WG_ADDR="${WG_ADDR:-10.6.0.1/24}"
 WG_SUBNET="${WG_SUBNET:-10.6.0.0/24}"
-NFT_TABLE="turnvpn"
+# nft table name — override to run more than one instance side by side (each needs
+# its own table so bringing one up does not wipe another's rules).
+NFT_TABLE="${NFT_TABLE:-turnvpn}"
 
 # Ranges a tunnel client must never be able to reach THROUGH the exit. The first
 # line is the whole point: 169.254.0.0/16 covers the 169.254.169.254 cloud
@@ -72,6 +74,9 @@ up() {
 	#    Curve25519 hex; xxd -r -p | base64 produces the base64 wg expects.
 	ip link del "$WG_IF" 2>/dev/null || true
 	ip link add "$WG_IF" type wireguard
+	# The link appears asynchronously; adding the address too soon races and fails
+	# with a misleading "Address already in use". A short settle avoids it.
+	sleep 1
 	local keyb64; keyb64="$(read_key | xxd -r -p | base64)"
 	wg set "$WG_IF" listen-port "$WG_PORT" private-key <(printf '%s' "$keyb64")
 	ip addr add "$WG_ADDR" dev "$WG_IF"
