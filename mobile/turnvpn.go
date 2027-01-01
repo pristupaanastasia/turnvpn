@@ -20,6 +20,7 @@ import (
 	"golang.zx2c4.com/wireguard/device"
 
 	"github.com/pristupaanastasia/turnvpn/internal/carrier"
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
 )
 
@@ -35,6 +36,10 @@ func closeAll(cs []io.Closer) {
 		_ = cs[i].Close()
 	}
 }
+
+type closerFunc func() error
+
+func (f closerFunc) Close() error { return f() }
 
 // Start brings up the VPN: it establishes the DTLS-over-TURN carrier (credentials
 // from the VK call token) and runs a WireGuard device on tunFd over it.
@@ -83,6 +88,11 @@ func Start(tunFd, mtu int, peer, secret, vkLink, token, appKey, wgKey, wgServerP
 		closeAll(closers)
 		return err
 	}
+
+	// Call-mode cover is on at the default rate. The Android UI has no knob yet;
+	// disable requires a future toggle. Direct mode (StartDirect) does not cover.
+	carrierConn, stopCover := cover.AttachClient(carrierConn, cover.DefaultBytesPerSec)
+	closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
 
 	dev := device.NewDevice(tunDev, wgbind.New(carrierConn), device.NewLogger(device.LogLevelError, "turnvpn "))
 	uapi := fmt.Sprintf(""+

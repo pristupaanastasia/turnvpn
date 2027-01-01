@@ -46,7 +46,9 @@ func TestResolveSafe(t *testing.T) {
 	if _, err := resolveSafe("no-port"); err == nil {
 		t.Error("missing port should error")
 	}
-	if _, err := resolveSafe("nonexistent.invalid.:80"); err == nil {
+	// A space is not a legal DNS name, so LookupIP fails even on resolvers that
+	// hijack NXDOMAIN (some lab/cloud DNS maps *.invalid to a sinkhole address).
+	if _, err := resolveSafe("not a hostname:80"); err == nil {
 		t.Error("unresolvable host should error")
 	}
 }

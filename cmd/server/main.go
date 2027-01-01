@@ -27,6 +27,7 @@ import (
 	"github.com/pion/dtls/v3"
 
 	"github.com/pristupaanastasia/turnvpn/internal/authdtls"
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/kernelexit"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
 	"github.com/pristupaanastasia/turnvpn/internal/wggw"
@@ -193,10 +194,12 @@ func serve(conn net.Conn, cfg exitCfg) {
 
 	// Wrap the carrier so we can detect an idle (dead) client: WireGuard keepalives
 	// keep a live client's reads flowing; silence past idle means it is gone.
+	// Cover datagrams still count as activity (the client is alive) and are
+	// dropped after DTLS decrypt, before either exit sees them.
 	ac := &activityConn{Conn: conn}
 	ac.touch()
 
-	closer, err := startExit(ac, ra, cfg)
+	closer, err := startExit(cover.WrapServer(ac), ra, cfg)
 	if err != nil {
 		log.Printf("server: %s exit: %v", ra, err)
 		return
