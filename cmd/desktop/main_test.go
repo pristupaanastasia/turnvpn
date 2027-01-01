@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/wgengine"
 )
 
@@ -191,6 +192,21 @@ func TestEnvTrims(t *testing.T) {
 	t.Setenv("TURNVPN_TEST_VAR", "  val  ")
 	if got := env("TURNVPN_TEST_VAR"); got != "val" {
 		t.Errorf("env = %q, want %q", got, "val")
+	}
+}
+
+func TestCoverBPS(t *testing.T) {
+	if got := coverBPS(""); got != cover.DefaultBytesPerSec {
+		t.Errorf("coverBPS(\"\") = %d, want default %d", got, cover.DefaultBytesPerSec)
+	}
+	if got := coverBPS("off"); got >= 0 {
+		t.Errorf("coverBPS(off) = %d, want negative (disabled)", got)
+	}
+	if got := coverBPS("256kbit"); got != 32000 {
+		t.Errorf("coverBPS(256kbit) = %d, want 32000", got)
+	}
+	if got := coverBPS("nope"); got >= 0 {
+		t.Errorf("coverBPS(bad) = %d, want negative", got)
 	}
 }
 

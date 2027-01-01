@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/dgpipe"
 	"github.com/pristupaanastasia/turnvpn/internal/wgclient"
 	"github.com/pristupaanastasia/turnvpn/internal/wggw"
@@ -107,5 +108,84 @@ func TestServeKernelExit(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("serve() did not return after the client went idle (kernel exit)")
+	}
+}
+
+// TestServeDropsCover writes a cover datagram and then a stand-in WireGuard
+// payload through serve() in kernel-exit mode. The fake kernel must see only the
+// real payload: cover is discarded after the carrier read and never relayed.
+func TestServeDropsCover(t *testing.T) {
+	pc, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatalf("fake kernel wg: %v", err)
+	}
+	defer func() { _ = pc.Close() }()
+
+	gotCh := make(chan []byte, 4)
+	go func() {
+		buf := make([]byte, 2048)
+		for {
+			n, from, err := pc.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			gotCh <- append([]byte(nil), buf[:n]...)
+			_, _ = pc.WriteToUDP(append([]byte("R:"), buf[:n]...), from)
+		}
+	}()
+	port := pc.LocalAddr().(*net.UDPAddr).Port
+
+	a, b := dgpipe.Pair()
+	done := make(chan struct{})
+	go func() {
+		serve(a, exitCfg{mode: "kernel", idle: 800 * time.Millisecond, wgPort: port})
+		close(done)
+	}()
+
+	coverPkt, err := cover.Generate(160)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Write(coverPkt); err != nil {
+		t.Fatalf("write cover: %v", err)
+	}
+	msg := []byte("wg-packet")
+	if _, err := b.Write(msg); err != nil {
+		t.Fatalf("write real: %v", err)
+	}
+
+	select {
+	case got := <-gotCh:
+		if cover.IsCover(got) {
+			t.Fatalf("kernel exit received cover packet %x", got)
+		}
+		if !bytes.Equal(got, msg) {
+			t.Fatalf("kernel got %q, want real payload", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("kernel exit did not receive the real payload")
+	}
+
+	_ = b.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 2048)
+	n, err := b.Read(buf)
+	if err != nil {
+		t.Fatalf("client read: %v", err)
+	}
+	if want := append([]byte("R:"), msg...); !bytes.Equal(buf[:n], want) {
+		t.Fatalf("round-trip: got %q want %q", buf[:n], want)
+	}
+
+	select {
+	case extra := <-gotCh:
+		t.Fatalf("kernel received extra datagram %q after cover was dropped", extra)
+	case <-time.After(80 * time.Millisecond):
+	}
+
+	_ = b.Close()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("serve() did not return after the client went idle")
 	}
 }

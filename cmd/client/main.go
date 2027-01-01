@@ -35,6 +35,7 @@ import (
 
 	"github.com/pristupaanastasia/turnvpn/internal/authdtls"
 	"github.com/pristupaanastasia/turnvpn/internal/captcha"
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/okapi"
 	"github.com/pristupaanastasia/turnvpn/internal/socks"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
@@ -45,7 +46,7 @@ import (
 type config struct {
 	listen, vkLink, token, appKey, secret, identity string
 	wgPriv, wgServerPub, wgAddr                     string
-	mtu, shape                                      int
+	mtu, shape, cover                               int
 }
 
 // CredsFunc resolves the call's TURN credentials for a (re)connect: given the join
@@ -85,6 +86,7 @@ func main() {
 	mtu := flag.Int("mtu", 1280, "inner tunnel MTU")
 	refresh := flag.Duration("refresh", tunnelTTL, "re-establish the tunnel after this interval (before its ~10m creds expire)")
 	shapeStr := flag.String("shape", "", "footprint-shape outbound bitrate cap, e.g. 2mbit (empty = unlimited)")
+	coverStr := flag.String("cover", "", "upstream cover-traffic target, e.g. 512kbit (default 512kbit; 0/off disables; or env TURNVPN_COVER)")
 	genKey := flag.Bool("genkey", false, "print a fresh WireGuard keypair and exit")
 	flag.Parse()
 
@@ -109,6 +111,9 @@ func main() {
 	if *wgServerPub == "" {
 		*wgServerPub = os.Getenv("TURNVPN_WG_SERVER_PUB")
 	}
+	if *coverStr == "" {
+		*coverStr = os.Getenv("TURNVPN_COVER")
+	}
 	if *peer == "" || *vkLink == "" {
 		log.Fatal("usage: client -peer vps:port -vk-link <link> -secret <shared> -wg-key <hex> -wg-server-pub <hex> [-token <call-token>] [-wg-addr 10.6.0.2] [-listen 127.0.0.1:1080]")
 	}
@@ -122,6 +127,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("client: %v", err)
 	}
+	coverBytes, err := cover.ParseTarget(*coverStr)
+	if err != nil {
+		log.Fatalf("client: %v", err)
+	}
 	if _, err := wgkey.Public(*wgKeyHex); err != nil {
 		log.Fatalf("client: -wg-key: %v", err)
 	}
@@ -129,7 +138,7 @@ func main() {
 	cfg := config{
 		listen: *listen, vkLink: *vkLink, token: *token, appKey: *appKey,
 		secret: *secret, identity: *identity,
-		wgPriv: *wgKeyHex, wgServerPub: *wgServerPub, wgAddr: *wgAddr, mtu: *mtu, shape: shapeBytes,
+		wgPriv: *wgKeyHex, wgServerPub: *wgServerPub, wgAddr: *wgAddr, mtu: *mtu, shape: shapeBytes, cover: coverBytes,
 	}
 
 	var peerAddrs []*net.UDPAddr
@@ -342,7 +351,10 @@ func (t *tunnel) establish(ctx context.Context) (*clientRef, error) {
 	}
 	closers = append(closers, dconn)
 
-	client, err := wgclient.New(dconn, wgclient.Config{
+	carrierConn, stopCover := cover.AttachClient(dconn, cfg.cover)
+	closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
+
+	client, err := wgclient.New(carrierConn, wgclient.Config{
 		PrivKey:   cfg.wgPriv,
 		ServerPub: cfg.wgServerPub,
 		Address:   cfg.wgAddr,

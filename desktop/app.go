@@ -73,6 +73,7 @@ type Config struct {
 
 	SplitRU     bool     `json:"split_ru"`     // route Russian services around the tunnel
 	BypassCIDRs []string `json:"bypass_cidrs"` // filled from the bundled list at connect
+	Cover       string   `json:"cover"`        // call mode: cover bitrate, "off", or empty = default
 }
 
 // Status is what the UI polls.
