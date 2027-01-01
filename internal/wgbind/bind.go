@@ -93,7 +93,7 @@ func (b *Bind) receive(packets [][]byte, sizes []int, eps []conn.Endpoint) (int,
 func (b *Bind) Send(bufs [][]byte, _ conn.Endpoint) error {
 	for _, buf := range bufs {
 		if b.shaper != nil {
-			b.shaper.take(len(buf))
+			b.shaper.pace(buf)
 		}
 		if _, err := b.c.Write(buf); err != nil {
 			return err

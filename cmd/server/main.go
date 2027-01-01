@@ -42,7 +42,7 @@ func main() {
 	wgPeersPath := flag.String("wg-peers", "", "path to the WireGuard peers file ('pubkey allowed-ip' per line; or env TURNVPN_WG_PEERS)")
 	mtu := flag.Int("mtu", 1280, "inner tunnel MTU (leave room for WireGuard + DTLS inside a TURN datagram)")
 	idle := flag.Duration("idle", 150*time.Second, "drop a tunnel after this long with no packets from the client")
-	shape := flag.String("shape", "", "footprint-shape outbound bitrate cap, e.g. 2mbit (empty = unlimited)")
+	shape := flag.String("shape", "", "per-client egress bitrate cap, e.g. 3mbit (empty = default 3mbit; 0/off disables; or env TURNVPN_SHAPE)")
 	exitMode := flag.String("exit", "userspace", "exit data plane: 'userspace' (gVisor netstack, non-root, SSRF-safe) or 'kernel' (relay to a kernel wg0; needs scripts/kernel-exit-setup.sh)")
 	wgPort := flag.Int("wg-port", 51820, "with -exit kernel: the kernel WireGuard listen port on localhost to relay into")
 	wgIf := flag.String("wg-if", "wg0", "with -exit kernel: the kernel WireGuard interface to reconcile peers on")
@@ -86,9 +86,18 @@ func main() {
 		log.Fatalf("server: -exit must be 'userspace' or 'kernel', got %q", *exitMode)
 	}
 
-	shapeBytes, err := wgbind.ParseBitrate(*shape)
+	shapeVal := *shape
+	if shapeVal == "" {
+		shapeVal = os.Getenv("TURNVPN_SHAPE")
+	}
+	shapeBytes, err := wgbind.ParseCap(shapeVal)
 	if err != nil {
 		log.Fatalf("server: %v", err)
+	}
+	if shapeBytes > 0 {
+		log.Printf("server: per-client egress cap %d bytes/s", shapeBytes)
+	} else {
+		log.Printf("server: per-client egress cap off")
 	}
 
 	// --- WireGuard server key + authorized peers ---
@@ -110,9 +119,6 @@ func main() {
 		}
 		log.Printf("server: userspace WireGuard exit ready (%d peer(s), mtu %d)", len(peers), *mtu)
 	} else {
-		if *shape != "" {
-			log.Fatal("server: -shape is a userspace-exit feature; shape the kernel exit with tc instead")
-		}
 		log.Printf("server: kernel WireGuard exit — relaying into 127.0.0.1:%d (ensure wg0 + nft egress filter are up)", *wgPort)
 		// Optional: if a peers file is given, the server owns peer membership on
 		// wg0 — it reconciles the file into the interface at startup and again on
@@ -220,7 +226,9 @@ func serve(conn net.Conn, cfg exitCfg) {
 // ac, so the idle watchdog sees client activity either way.
 func startExit(ac net.Conn, ra net.Addr, cfg exitCfg) (io.Closer, error) {
 	if cfg.mode == "kernel" {
-		r, err := kernelexit.New(ac, cfg.wgPort)
+		// Pace kernel→client datagrams on the carrier. Userspace shaping lives
+		// in wgbind.Bind.Send; the kernel relay writes the carrier directly.
+		r, err := kernelexit.New(wgbind.WrapRate(ac, cfg.shape), cfg.wgPort)
 		if err != nil {
 			return nil, err
 		}

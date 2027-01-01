@@ -76,8 +76,9 @@ Not yet (later stages):
 - `SO_REUSEPORT` sharding of the DTLS listener — a single UDP socket caps aggregate
   throughput well below what the kernel exit can push. (pion/dtls binds its own
   socket, so this needs a listener change, not just a socket option.)
-- Per-peer bandwidth shaping via `tc` (the userspace `-shape` has no kernel-mode
-  equivalent yet).
+- Host-wide `tc` policy on top of the per-client `-shape` cap (the Go relay
+  already paces each kernel-exit client; `tc` would add a second, interface-level
+  envelope if an operator wants one).
 
 ## Verifying on the VPS
 

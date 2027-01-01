@@ -83,7 +83,7 @@ func TestServeKernelExit(t *testing.T) {
 	a, b := dgpipe.Pair()
 	done := make(chan struct{})
 	go func() {
-		serve(a, exitCfg{mode: "kernel", idle: 600 * time.Millisecond, wgPort: port})
+		serve(a, exitCfg{mode: "kernel", idle: 600 * time.Millisecond, wgPort: port, shape: 375_000})
 		close(done)
 	}()
 

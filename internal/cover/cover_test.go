@@ -283,6 +283,68 @@ func TestAdaptiveBackoffWhenBusy(t *testing.T) {
 	}
 }
 
+func TestParseJitter(t *testing.T) {
+	cases := map[string]float64{
+		"":     DefaultJitter,
+		"0":    0,
+		"off":  0,
+		"0.3":  0.3,
+		"30%":  0.3,
+		"30":   0.3,
+		"0.95": 0.9, // clamped
+	}
+	for in, want := range cases {
+		got, err := ParseJitter(in)
+		if err != nil {
+			t.Errorf("ParseJitter(%q): %v", in, err)
+			continue
+		}
+		if got != want {
+			t.Errorf("ParseJitter(%q) = %v, want %v", in, got, want)
+		}
+	}
+	if _, err := ParseJitter("nope"); err == nil {
+		t.Error("bad jitter accepted")
+	}
+	if _, err := ParseJitter("-0.1"); err == nil {
+		t.Error("negative jitter accepted")
+	}
+}
+
+func TestApplyJitter(t *testing.T) {
+	base := 40 * time.Millisecond
+	if got := applyJitter(base, 0, func() float64 { return 0.99 }); got != base {
+		t.Errorf("jitter 0 changed interval: %v", got)
+	}
+	lo := applyJitter(base, 0.3, func() float64 { return 0 })
+	hi := applyJitter(base, 0.3, func() float64 { return 1 })
+	if d := lo - 28*time.Millisecond; d < -time.Microsecond || d > time.Microsecond {
+		t.Errorf("low jitter = %v, want ~28ms", lo)
+	}
+	if d := hi - 52*time.Millisecond; d < -time.Microsecond || d > time.Microsecond {
+		t.Errorf("high jitter = %v, want ~52ms", hi)
+	}
+}
+
+func TestAttachClientOptsZeroJitterStillCovers(t *testing.T) {
+	cliRaw, peer := dgpipe.Pair()
+	defer cliRaw.Close()
+	defer peer.Close()
+
+	_, stop := AttachClientOpts(cliRaw, Options{BytesPerSec: 256_000, Jitter: 0})
+	defer stop()
+
+	_ = peer.SetReadDeadline(time.Now().Add(2 * time.Second))
+	buf := make([]byte, 2048)
+	n, err := peer.Read(buf)
+	if err != nil {
+		t.Fatalf("peer read: %v", err)
+	}
+	if !IsCover(buf[:n]) {
+		t.Fatalf("expected cover with jitter 0, got %x", buf[:n])
+	}
+}
+
 func TestWrapServerNil(t *testing.T) {
 	if WrapServer(nil) != nil {
 		t.Fatal("WrapServer(nil) should be nil")

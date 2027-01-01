@@ -8,6 +8,18 @@ import (
 	"testing"
 )
 
+func TestCoverJitterMapping(t *testing.T) {
+	if got := coverJitter(0); got != 0.30 {
+		t.Errorf("coverJitter(0) = %v, want default 0.30", got)
+	}
+	if got := coverJitter(-1); got != 0 {
+		t.Errorf("coverJitter(-1) = %v, want 0", got)
+	}
+	if got := coverJitter(0.15); got != 0.15 {
+		t.Errorf("coverJitter(0.15) = %v, want 0.15", got)
+	}
+}
+
 func TestNewEngineIdle(t *testing.T) {
 	e := New()
 	if e.Running() {

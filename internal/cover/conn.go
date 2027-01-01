@@ -13,24 +13,46 @@ const (
 	maxInterval = 80 * time.Millisecond
 )
 
+// Options configures client cover generation.
+type Options struct {
+	// BytesPerSec is the adaptive cover target. <= 0 disables cover.
+	BytesPerSec int
+	// Jitter is the relative interval wobble in [0, 0.9]. 0 means no jitter
+	// (a steady cadence). Negative selects DefaultJitter.
+	Jitter float64
+}
+
 // AttachClient starts upstream cover on c when bytesPerSec > 0 and returns the
 // conn WireGuard should use plus a stop function. Real writes pass through
 // unchanged; a background goroutine injects cover datagrams on the same conn so
 // they share DTLS framing with tunnel data. Cover is adaptive: it fills toward
 // bytesPerSec and backs off while real client→server traffic already meets the
-// target. bytesPerSec <= 0 leaves c unchanged.
+// target. bytesPerSec <= 0 leaves c unchanged. Interval jitter uses DefaultJitter.
 //
 // The returned conn's Close stops the generator and does not close c (the
 // caller still owns the carrier). stop is idempotent.
 func AttachClient(c net.Conn, bytesPerSec int) (net.Conn, func()) {
-	if c == nil || bytesPerSec <= 0 {
+	return AttachClientOpts(c, Options{BytesPerSec: bytesPerSec, Jitter: DefaultJitter})
+}
+
+// AttachClientOpts is AttachClient with an explicit jitter setting.
+func AttachClientOpts(c net.Conn, opt Options) (net.Conn, func()) {
+	if c == nil || opt.BytesPerSec <= 0 {
 		return c, func() {}
 	}
+	jitter := opt.Jitter
+	if jitter < 0 {
+		jitter = DefaultJitter
+	}
+	if jitter > 0.9 {
+		jitter = 0.9
+	}
 	cc := &clientConn{
-		Conn: c,
-		rate: bytesPerSec,
-		done: make(chan struct{}),
-		rng:  rand.New(rand.NewSource(time.Now().UnixNano())),
+		Conn:   c,
+		rate:   opt.BytesPerSec,
+		jitter: jitter,
+		done:   make(chan struct{}),
+		rng:    rand.New(rand.NewSource(time.Now().UnixNano())),
 	}
 	go cc.loop()
 	stop := func() { cc.halt() }
@@ -55,7 +77,8 @@ type sample struct {
 
 type clientConn struct {
 	net.Conn
-	rate int
+	rate   int
+	jitter float64
 
 	wmu    sync.Mutex
 	done   chan struct{}
@@ -144,7 +167,7 @@ func (c *clientConn) loop() {
 		}
 
 		if c.recentBytes() >= targetInWindow {
-			if !c.sleep(c.jitter(20 * time.Millisecond)) {
+			if !c.sleep(c.applyJitter(20 * time.Millisecond)) {
 				return
 			}
 			continue
@@ -153,7 +176,7 @@ func (c *clientConn) loop() {
 		size := c.sampleSize()
 		pkt, err := Generate(size)
 		if err != nil {
-			if !c.sleep(c.jitter(20 * time.Millisecond)) {
+			if !c.sleep(c.applyJitter(20 * time.Millisecond)) {
 				return
 			}
 			continue
@@ -174,7 +197,7 @@ func (c *clientConn) loop() {
 		if interval > maxInterval {
 			interval = maxInterval
 		}
-		if !c.sleep(c.jitter(interval)) {
+		if !c.sleep(c.applyJitter(interval)) {
 			return
 		}
 	}
@@ -191,11 +214,25 @@ func (c *clientConn) sleep(d time.Duration) bool {
 	}
 }
 
-func (c *clientConn) jitter(d time.Duration) time.Duration {
-	// ±30% so the cover stream is not a metronome.
+func (c *clientConn) applyJitter(d time.Duration) time.Duration {
+	return applyJitter(d, c.jitter, c.randFloat)
+}
+
+func (c *clientConn) randFloat() float64 {
 	c.rngMu.Lock()
-	f := 0.7 + c.rng.Float64()*0.6
-	c.rngMu.Unlock()
+	defer c.rngMu.Unlock()
+	return c.rng.Float64()
+}
+
+// applyJitter stretches or shrinks d by up to ±jitter. jitter 0 leaves d unchanged.
+func applyJitter(d time.Duration, jitter float64, rnd func() float64) time.Duration {
+	if jitter <= 0 {
+		if d < time.Millisecond {
+			return time.Millisecond
+		}
+		return d
+	}
+	f := (1 - jitter) + rnd()*2*jitter
 	out := time.Duration(float64(d) * f)
 	if out < time.Millisecond {
 		out = time.Millisecond
