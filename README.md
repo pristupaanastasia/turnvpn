@@ -9,9 +9,10 @@
   собственный сервер — чтобы оставаться в сети даже когда открыт только белый список.</b>
 </p>
 
-> **Личный исследовательский / учебный проект.** Репозиторий также называется
-> `turnvpn`: это имя модуля, бинарников и внутреннего протокола. Продуктовое имя
-> приложений — HolubVPN.
+> **Личный исследовательский / учебный проект.** Возможность передавать данные
+> в условиях включённых белых списков со скоростью до **~25 Мбит/с** — побочный эффект.
+> Репозиторий также называется `turnvpn`: это имя модуля, бинарников и внутреннего
+> протокола. Продуктовое имя приложений — HolubVPN.
 
 ---
 
@@ -510,7 +511,12 @@ go tool cover -func=cover.out | tail -1
 ## English
 
 **HolubVPN (`turnvpn`) is a VPN that can carry traffic inside a VK-call-like
-path and egress it through your own server.** Direct mode is plain WireGuard to
+path and egress it through your own server.**
+
+> **Personal research / educational project.** Moving data under active whitelist
+> conditions at up to **~25 Mbit/s** is a side effect.
+
+Direct mode is plain WireGuard to
 the VPS `wg0` port. Call mode wraps WireGuard in mutually authenticated DTLS
 (ECDHE-PSK) and reaches the server through a VK TURN relay, an explicit TURN
 server, or a turnlab in-call datachannel bridged by `cmd/labexit`. VK
