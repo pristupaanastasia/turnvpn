@@ -240,52 +240,59 @@ TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_
 
 Приложения macOS и Android тоже принимают свой TURN: в настройках режима «через звонок» заполни TURN host:port, username и password. Пустые поля оставляют прежний путь через звонок VK. Трафик устройства по-прежнему идёт в туннель: на macOS и Android это весь трафик, у CLI — SOCKS5 на `127.0.0.1:1080`.
 
-### Участник звонка (не только TURN-клиент)
+### Участник звонка: туннель внутри своей сессии
 
-Раньше режим «через звонок» брал у комнаты только TURN-креды. Сигналинг и другие
-участники видели аллокацию реле, но не видели turnvpn как пира. Теперь клиент
-может **войти в комнату как WebRTC-участник**: сигналинг, ICE через TURN звонка,
-тихая аудиодорожка и datachannel. Туннель WireGuard-over-DTLS по-прежнему идёт
-через то же (или совместимое) реле. Cover-трафик и `-turn-server` не ломаются.
+Клиент входит в комнату как WebRTC-участник. Для turnlab туннель
+WireGuard-over-DTLS едет **внутри** того же PeerConnection (datachannel
+`turnvpn`), а не отдельной TURN-аллокацией с permission на адрес выхода.
+С точки зрения coturn у turnvpn одна аллокация, пир реле — relay-кандидат
+второго участника (`172.18.0.2:<порт реле>`), как у обычного звонка.
 
-**Лаборатория turnlab** (свой coturn + signaling + браузерный звонок):
-
-```sh
-# в репозитории turnlab: make up, затем две вкладки http://127.0.0.1:8080
-TURNVPN_SECRET='<секрет>' \
-TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_PUB='<публичный ключ сервера>' \
-./client -peer <IP_VPS>:56000 \
-  -lab-url http://127.0.0.1:8080 -lab-room lab -lab-name turnvpn \
-  -wg-addr 10.6.0.2
+```
+client (turnvpn) --ICE/TURN--> coturn <--ICE/TURN-- labexit (turnvpn-exit)
+        \                                           /
+         \---- datachannel turnvpn (DTLS/WG) ------/
+                                                    |
+                                                    v
+                                            cmd/server :56000
+                                            (локальный UDP, не пир TURN)
 ```
 
-`-lab-url` принимает адрес страницы (`http://…:8080`), origin сигналинга или
-`ws://…/ws`. После входа signaling выдаёт REST-креды участника — ими клиент
-аллоцирует TURN для туннеля (сторож turnlab пускает на реле только живого
-участника комнаты). В браузере появится плитка `turnvpn`. Явный `-turn-server`
-по-прежнему можно задать рядом: тогда пир в комнате есть, а туннель идёт на
-указанные креды.
+`cmd/labexit` — второй участник комнаты. Он принимает datachannel и
+перекладывает датаграммы на локальный `cmd/server`. Адрес `:56000` остаётся
+на петле/LAN выхода и **не** становится TURN peer.
 
-**Звонок VK** — тот же смысл, отдельный флаг. Нужны живая ссылка и call-token
-(капчу по-прежнему решает человек):
+**Лаборатория turnlab:**
 
 ```sh
-TURNVPN_SECRET='<секрет>' TURN_CALL_TOKEN='<call-token>' \
+# turnlab: make up
+./server -listen 127.0.0.1:56000 -secret '<секрет>' -wg-key server.wg.key -wg-peers peers
+./labexit -lab-url http://127.0.0.1:8080 -peer 127.0.0.1:56000
+
 TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_PUB='<публичный ключ сервера>' \
-./client -peer <IP_VPS>:56000 -vk-link <токен из vk.ru/call/join/...> \
-  -vk-peer -wg-addr 10.6.0.2
+./client -lab-url http://127.0.0.1:8080 -lab-room lab -lab-name turnvpn \
+  -lab-exit-name turnvpn-exit -secret '<секрет>' -wg-addr 10.6.0.2
 ```
 
-Без `-vk-peer` путь VK остаётся прежним: REST-джойн только ради `turn_server`.
-С `-vk-peer` клиент открывает сигналинг SFU (WebTransport, запасной ws2) и
-отвечает на offer как pion-участник. Живой прогон против настоящего звонка VK
-в этом изменении **не делался** — нужен токен владельца. Если SFU сменит
-формат кадров ws2, запасной WebSocket может не подняться; основной путь —
-WebTransport из дескриптора.
+Проверка сторожа: в `ps` coturn у username клиента пиры только адрес реле и
+порты `49160–49200`. Чужого `…:56000` нет, `call-guard` не пишет
+`foreign-peer`. `curl --socks5-hostname 127.0.0.1:1080 https://example.com`
+должен открыться.
 
-На macOS те же ручки есть у хелпера (`-lab-url`, `-vk-peer`) и в JSON
-настроек GUI (`lab_url`, `vk_peer`). Android-приложение пока входит в звонок
-по старому пути (только TURN-креды).
+`-turn-server` рядом с `-lab-url` оставляет старый путь: пир в комнате есть,
+туннель идёт отдельной аллокацией на указанные креды — этот путь сторож
+по-прежнему видит как foreign-peer. Cover-трафик на in-call пути сохраняется
+(те же DTLS-датаграммы внутри datachannel). Прямой WG-режим не менялся.
+
+**Звонок VK.** `-vk-peer` по-прежнему входит как участник SFU, но туннель
+внутри звонка VK **не делается**. Лабораторный журнал уже зафиксировал:
+SFU не даёт прозрачный байтовый datachannel до своего VPS (канал `animoji`
+эфемерный, серверные кадры, инъекции не доходят). Обход через вторую
+аллокацию на VPS как раз то, что ловит call-guard. Путь VK без `-lab-url`
+остаётся прежним REST→TURN→VPS и для сторожа выглядит как чужой пир реле.
+
+На macOS `-lab-url` тоже поднимает in-call туннель (нужен `labexit` в той же
+комнате). Android пока ходит старым путём TURN→VPS.
 
 QUIC/HTTP-3 и прочий UDP идут через туннель наравне с TCP. DNS резолвится на VPS.
 **Флаги:** `-peer a,b` — несколько выходов (ротация); `-shape 2mbit` — шейп битрейта
@@ -381,12 +388,13 @@ Settings → "Apps outside the VPN" (tick banks, gov apps, etc.). Android also h
 configurable DNS and an IPv6 leak guard. (macOS shows no menu-bar VPN key — that needs
 a Network Extension.)
 
-**Join as a call participant.** `-lab-url http://127.0.0.1:8080` makes the CLI
-enter a turnlab room as a WebRTC peer (signaling + ICE + silent audio/datachannel)
-while the WireGuard-over-DTLS tunnel still rides the lab TURN. `-vk-peer` does the
-same for a VK call (needs a live join link and a human-captured call token). Without
-those flags the client still only borrows TURN credentials. Live VK peer presence
-was not re-validated against a real call in this change.
+**Join as a call participant.** With `-lab-url`, the CLI joins the turnlab room
+and carries WireGuard/DTLS inside the `turnvpn` datachannel to `cmd/labexit`.
+The exit's `:56000` is a local UDP hop, not a TURN permission, so call-guard
+sees only the other participant's relay candidate. `-turn-server` still opens
+the older separate allocation. VK `-vk-peer` can appear as an SFU participant,
+but an in-call byte tunnel to the owner's VPS is not feasible: the SFU does
+not forward an arbitrary datachannel there.
 
 ### How it works
 

@@ -25,6 +25,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
@@ -70,10 +71,11 @@ type Config struct {
 
 	// LabURL, when set, joins a turnlab room as a WebRTC peer. TURN creds then
 	// come from that join unless TurnServer is also set.
-	LabURL   string
-	LabRoom  string
-	LabName  string
-	LabRelay bool
+	LabURL      string
+	LabRoom     string
+	LabName     string
+	LabRelay    bool
+	LabExitName string // room display name of cmd/labexit; default turnvpn-exit
 	// VKPeer, when true, joins the VK call as a WebRTC participant (needs VKLink+Token).
 	VKPeer bool
 
@@ -182,26 +184,62 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 	case ModeDirect:
 		bind = conn.NewDefaultBind()
 	case ModeCall:
-		peerAddr, rerr := net.ResolveUDPAddr("udp4", cfg.Peer)
-		if rerr != nil {
-			return fmt.Errorf("wgengine: resolve peer %q: %w", cfg.Peer, rerr)
+		var peerAddr *net.UDPAddr
+		if strings.TrimSpace(cfg.Peer) != "" {
+			var rerr error
+			peerAddr, rerr = net.ResolveUDPAddr("udp4", cfg.Peer)
+			if rerr != nil {
+				return fmt.Errorf("wgengine: resolve peer %q: %w", cfg.Peer, rerr)
+			}
 		}
 		creds := carrier.TokenCreds(cfg.AppKey, cfg.VKLink, cfg.Token)
+		labInCall := false
 		if strings.TrimSpace(cfg.LabURL) != "" {
+			exitName := cfg.LabExitName
+			if exitName == "" {
+				exitName = "turnvpn-exit"
+			}
 			lab, lerr := labcall.Join(ctx, labcall.Config{
 				URL: cfg.LabURL, Room: cfg.LabRoom, Name: cfg.LabName,
-				ForceRelay: cfg.LabRelay, Logf: cfg.Logf,
+				ForceRelay: cfg.LabRelay, TunnelPeer: exitName, Logf: cfg.Logf,
 			})
 			if lerr != nil {
 				return fmt.Errorf("wgengine: lab join: %w", lerr)
 			}
 			closers = append(closers, lab)
 			if strings.TrimSpace(cfg.TurnServer) == "" {
-				creds = func(context.Context) (string, string, string, error) {
-					u, p, a := lab.Creds()
-					return u, p, a, nil
+				labInCall = true
+				waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				pc, werr := lab.WaitTunnel(waitCtx)
+				cancel()
+				if werr != nil {
+					closeAll(closers)
+					return fmt.Errorf("wgengine: lab tunnel: %w", werr)
 				}
+				dconn, derr := labcall.DialDTLS(ctx, pc, cfg.Secret, cfg.Identity)
+				if derr != nil {
+					closeAll(closers)
+					return derr
+				}
+				closers = append(closers, dconn)
+				coverRate := cfg.CoverBPS
+				if coverRate == 0 {
+					coverRate = cover.DefaultBytesPerSec
+				}
+				if coverRate < 0 {
+					coverRate = 0
+				}
+				ccCover, stopCover := cover.AttachClient(dconn, coverRate)
+				closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
+				bind = wgbind.New(ccCover)
 			}
+		}
+		if labInCall {
+			break
+		}
+		if peerAddr == nil {
+			closeAll(closers)
+			return fmt.Errorf("wgengine: call mode needs -peer unless the in-call lab tunnel is used")
 		}
 		if cfg.VKPeer {
 			vk, verr := vkpeer.Join(ctx, vkpeer.Config{
