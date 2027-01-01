@@ -143,6 +143,9 @@ function settings() {
         ${f('peer', 'VPS exit (host:port, DTLS)', { ph: '203.0.113.9:56000' })}
         ${f('secret', 'Общий секрет (DTLS)', { type: 'password' })}
         ${f('identity', 'DTLS identity (опц., keyring)')}
+        ${f('turn_server', 'Свой TURN (host:port). Пусто — брать креды из звонка VK', { ph: '203.0.113.9:3478' })}
+        ${f('turn_user', 'TURN username')}
+        ${f('turn_pass', 'TURN password', { type: 'password' })}
         ${f('vk_link', 'vk.ru/call/join/<token>')}
         ${f('token', 'Токен звонка (из браузера, после капчи)')}
         ${f('app_key', 'OK application key')}
@@ -176,7 +179,7 @@ function wireSettings() {
 // collect reads every settings field back into cfg.
 function collect() {
   const keys = ['endpoint', 'wg_pub', 'wg_server_pub', 'wg_addr', 'mtu',
-    'peer', 'secret', 'identity', 'vk_link', 'token', 'app_key'];
+    'peer', 'secret', 'identity', 'turn_server', 'turn_user', 'turn_pass', 'vk_link', 'token', 'app_key'];
   for (const k of keys) {
     const el = document.getElementById('f_' + k);
     if (!el) continue;

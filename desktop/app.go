@@ -71,6 +71,10 @@ type Config struct {
 	Token    string `json:"token"`
 	AppKey   string `json:"app_key"`
 
+	TurnServer string `json:"turn_server"` // call: explicit TURN host:port; empty = VK call creds
+	TurnUser   string `json:"turn_user"`
+	TurnPass   string `json:"turn_pass"`
+
 	SplitRU     bool     `json:"split_ru"`     // route Russian services around the tunnel
 	BypassCIDRs []string `json:"bypass_cidrs"` // filled from the bundled list at connect
 	Cover       string   `json:"cover"`        // call mode: cover bitrate, "off", or empty = default
@@ -260,8 +264,14 @@ func (a *App) Connect(mode string) error {
 	if c.Mode == "direct" && c.Endpoint == "" {
 		return fmt.Errorf("direct mode needs the VPS endpoint in Settings")
 	}
-	if c.Mode == "call" && (c.Peer == "" || c.Secret == "" || c.Token == "") {
-		return fmt.Errorf("call mode needs the peer, secret and a fresh call token")
+	if c.Mode == "call" && (c.Peer == "" || c.Secret == "") {
+		return fmt.Errorf("call mode needs the peer and secret")
+	}
+	if c.Mode == "call" && c.TurnServer != "" && (c.TurnUser == "" || c.TurnPass == "") {
+		return fmt.Errorf("call mode with a TURN server needs the TURN username and password")
+	}
+	if c.Mode == "call" && c.TurnServer == "" && c.Token == "" {
+		return fmt.Errorf("call mode needs a fresh call token, or a TURN server with username and password")
 	}
 
 	// A just-disconnected helper may still be finishing its split-route cleanup in

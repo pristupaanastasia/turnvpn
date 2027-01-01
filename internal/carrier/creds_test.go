@@ -44,3 +44,24 @@ func TestTokenCredsFieldOrder(t *testing.T) {
 		t.Errorf("addr = %q, want 1.2.3.4:3478 (should be the TURN host:port)", addr)
 	}
 }
+
+func TestStaticCredsAcceptsHostAndURL(t *testing.T) {
+	for _, addr := range []string{"203.0.113.9:3478", "turn:203.0.113.9:3478?transport=udp"} {
+		user, pass, got, err := StaticCreds("expiry:lab", "secret", addr)(context.Background())
+		if err != nil {
+			t.Fatalf("StaticCreds(%q): %v", addr, err)
+		}
+		if user != "expiry:lab" || pass != "secret" || got != "203.0.113.9:3478" {
+			t.Errorf("StaticCreds(%q) = %q %q %q", addr, user, pass, got)
+		}
+	}
+}
+
+func TestStaticCredsRejectsMissingFields(t *testing.T) {
+	if _, _, _, err := StaticCreds("", "pass", "203.0.113.9:3478")(context.Background()); err == nil {
+		t.Error("empty username should fail")
+	}
+	if _, _, _, err := StaticCreds("user", "pass", "no-port")(context.Background()); err == nil {
+		t.Error("address without a port should fail")
+	}
+}

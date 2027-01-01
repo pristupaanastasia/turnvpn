@@ -57,6 +57,18 @@ func (f closerFunc) Close() error { return f() }
 //
 // It returns an error if already running or on setup failure.
 func Start(tunFd, mtu int, peer, secret, vkLink, token, appKey, wgKey, wgServerPub, wgAddr, identity string) error {
+	return startCall(tunFd, mtu, peer, secret, wgKey, wgServerPub, wgAddr, identity, carrier.TokenCreds(appKey, vkLink, token))
+}
+
+// StartWithTURN is Start, but the TURN server and credentials are supplied
+// directly. Any TURN server works, including a self-hosted coturn. The device
+// traffic still goes through the VpnService tun, then WireGuard, then DTLS,
+// then that TURN relay, to the VPS exit.
+func StartWithTURN(tunFd, mtu int, peer, secret, turnServer, turnUser, turnPass, wgKey, wgServerPub, wgAddr, identity string) error {
+	return startCall(tunFd, mtu, peer, secret, wgKey, wgServerPub, wgAddr, identity, carrier.StaticCreds(turnUser, turnPass, turnServer))
+}
+
+func startCall(tunFd, mtu int, peer, secret, wgKey, wgServerPub, wgAddr, identity string, creds carrier.Creds) error {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	if state.running {
@@ -76,7 +88,7 @@ func Start(tunFd, mtu int, peer, secret, vkLink, token, appKey, wgKey, wgServerP
 		Peer:     peerAddr,
 		Secret:   secret,
 		Identity: identity, // "" = single-secret mode
-		Creds:    carrier.TokenCreds(appKey, vkLink, token),
+		Creds:    creds,
 		Logf:     GoLog,
 	})
 	if err != nil {

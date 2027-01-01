@@ -36,3 +36,10 @@ func TestStartRejectsBadPeer(t *testing.T) {
 		t.Error("Start with a bad peer should error")
 	}
 }
+
+func TestStartWithTURNRejectsBadPeer(t *testing.T) {
+	err := StartWithTURN(0, 1280, "not a host:port", "secret", "turn.example:3478", "user", "pass", "aa", "bb", "10.6.0.2", "")
+	if err == nil {
+		t.Error("StartWithTURN with a bad peer should error")
+	}
+}

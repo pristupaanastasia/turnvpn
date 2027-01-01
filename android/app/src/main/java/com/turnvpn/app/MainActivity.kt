@@ -303,6 +303,9 @@ class MainActivity : AppCompatActivity() {
             .putExtra(TurnvpnService.EXTRA_WGSERVERPUB, p.getString("server_pub", "").orEmpty().trim())
             .putExtra(TurnvpnService.EXTRA_WGADDR, TurnvpnService.DEFAULT_WGADDR)
             .putExtra(TurnvpnService.EXTRA_IDENTITY, p.getString("identity", "").orEmpty().trim())
+            .putExtra(TurnvpnService.EXTRA_TURN_SERVER, p.getString("turn_server", "").orEmpty().trim())
+            .putExtra(TurnvpnService.EXTRA_TURN_USER, p.getString("turn_user", "").orEmpty().trim())
+            .putExtra(TurnvpnService.EXTRA_TURN_PASS, p.getString("turn_pass", "").orEmpty().trim())
         startService(intent)
     }
 

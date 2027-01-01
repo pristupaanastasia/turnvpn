@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 
 	"golang.zx2c4.com/wireguard/conn"
@@ -58,6 +59,12 @@ type Config struct {
 	VKLink   string // vk.ru/call/join/<token>
 	Token    string // per-call guest token captured past the captcha
 	AppKey   string // OK application key (public web-client key)
+	// Explicit TURN server. When TurnServer is set, the VK call is not used:
+	// TurnUser and TurnPass are the credentials for that server (any coturn,
+	// including TURN REST "expiry:label" usernames).
+	TurnServer string
+	TurnUser   string
+	TurnPass   string
 
 	// CoverBPS is the call-mode upstream cover target in bytes/sec. 0 means the
 	// package default (on). Negative disables cover.
@@ -168,11 +175,15 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 		if rerr != nil {
 			return fmt.Errorf("wgengine: resolve peer %q: %w", cfg.Peer, rerr)
 		}
+		creds := carrier.TokenCreds(cfg.AppKey, cfg.VKLink, cfg.Token)
+		if strings.TrimSpace(cfg.TurnServer) != "" {
+			creds = carrier.StaticCreds(cfg.TurnUser, cfg.TurnPass, cfg.TurnServer)
+		}
 		cc, cl, derr := carrier.Dial(ctx, carrier.Config{
 			Peer:     peerAddr,
 			Secret:   cfg.Secret,
 			Identity: cfg.Identity,
-			Creds:    carrier.TokenCreds(cfg.AppKey, cfg.VKLink, cfg.Token),
+			Creds:    creds,
 			Logf:     cfg.Logf,
 		})
 		if derr != nil {

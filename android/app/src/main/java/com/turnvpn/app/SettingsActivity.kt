@@ -22,6 +22,9 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var secret: EditText
     private lateinit var serverPub: EditText
     private lateinit var identity: EditText
+    private lateinit var turnServer: EditText
+    private lateinit var turnUser: EditText
+    private lateinit var turnPass: EditText
     private lateinit var devicePubkey: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -34,6 +37,9 @@ class SettingsActivity : AppCompatActivity() {
         secret = findViewById(R.id.secret)
         serverPub = findViewById(R.id.server_pub)
         identity = findViewById(R.id.identity)
+        turnServer = findViewById(R.id.turn_server)
+        turnUser = findViewById(R.id.turn_user)
+        turnPass = findViewById(R.id.turn_pass)
         devicePubkey = findViewById(R.id.device_pubkey)
 
         Prefs.ensureWgKeypair(this)
@@ -69,6 +75,9 @@ class SettingsActivity : AppCompatActivity() {
         secret.setText(p.getString("secret", ""))
         serverPub.setText(p.getString("server_pub", ""))
         identity.setText(p.getString("identity", ""))
+        turnServer.setText(p.getString("turn_server", ""))
+        turnUser.setText(p.getString("turn_user", ""))
+        turnPass.setText(p.getString("turn_pass", ""))
         devicePubkey.text = p.getString("wgpub", "")
     }
 
@@ -80,6 +89,9 @@ class SettingsActivity : AppCompatActivity() {
             .putString("secret", secret.text.toString().trim())
             .putString("server_pub", serverPub.text.toString().trim())
             .putString("identity", identity.text.toString().trim())
+            .putString("turn_server", turnServer.text.toString().trim())
+            .putString("turn_user", turnUser.text.toString().trim())
+            .putString("turn_pass", turnPass.text.toString().trim())
             .apply()
     }
 }

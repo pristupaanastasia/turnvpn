@@ -121,6 +121,25 @@ func Dial(ctx context.Context, cfg Config) (net.Conn, []io.Closer, error) {
 	return dconn, closers, nil
 }
 
+// StaticCreds returns a Creds that uses an explicit TURN server and credentials.
+// addr may be "host:port" or a TURN URL ("turn:host:port?transport=udp").
+// This is the seam for any TURN server, including a self-hosted coturn: the
+// caller supplies the server and the username/password, and no VK call is used.
+func StaticCreds(user, pass, addr string) Creds {
+	return func(context.Context) (string, string, string, error) {
+		user = strings.TrimSpace(user)
+		pass = strings.TrimSpace(pass)
+		addr = turnHostPort(strings.TrimSpace(addr))
+		if user == "" || pass == "" || addr == "" {
+			return "", "", "", fmt.Errorf("carrier: turn server, username and password are required")
+		}
+		if _, _, err := net.SplitHostPort(addr); err != nil {
+			return "", "", "", fmt.Errorf("carrier: turn server %q: %w", addr, err)
+		}
+		return user, pass, addr, nil
+	}
+}
+
 // TokenCreds returns a Creds that derives turn_server from a VK call using a call
 // token obtained out of band (human-in-the-loop; no captcha solving here).
 func TokenCreds(appKey, link, token string) Creds {
@@ -154,6 +173,9 @@ func fetchTurnCreds(ctx context.Context, appKey, link, token, apiServer string) 
 	}
 	return turnHostPort(ts.URLs[0]), ts.Username, ts.Credential, nil
 }
+
+// NormalizeTurnAddr reduces a TURN URL or "host:port" to "host:port".
+func NormalizeTurnAddr(u string) string { return turnHostPort(strings.TrimSpace(u)) }
 
 // turnHostPort reduces a TURN URL ("turn:host:port?transport=udp") to "host:port".
 func turnHostPort(u string) string {

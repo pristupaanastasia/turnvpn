@@ -55,6 +55,9 @@ type fileConfig struct {
 	VKLink      string   `json:"vk_link"`
 	Token       string   `json:"token"`
 	AppKey      string   `json:"app_key"`
+	TurnServer  string   `json:"turn_server"`
+	TurnUser    string   `json:"turn_user"`
+	TurnPass    string   `json:"turn_pass"`
 	Bypass      []string `json:"bypass"`
 	BypassCIDRs []string `json:"bypass_cidrs"`
 	Cover       string   `json:"cover"` // call mode: bitrate, "off", or empty = default
@@ -88,6 +91,9 @@ func parseCLI(args []string) (cliOpts, error) {
 	vkLink := fs.String("vk-link", "", "call mode: vk.ru/call/join/<token>")
 	token := fs.String("token", "", "call mode: per-call guest token (past the captcha)")
 	appKey := fs.String("app-key", "", "call mode: OK application key")
+	turnServer := fs.String("turn-server", "", "call mode: TURN host:port; when set, VK credentials are not used")
+	turnUser := fs.String("turn-user", "", "call mode: TURN username for -turn-server")
+	turnPass := fs.String("turn-pass", env("TURNVPN_TURN_PASS"), "call mode: TURN password for -turn-server")
 	bypass := fs.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
 	bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated CIDRs routed around the tunnel (split tunnel, e.g. Russian subnets)")
 	coverTarget := fs.String("cover", env("TURNVPN_COVER"), "call mode: upstream cover-traffic target, e.g. 512kbit (empty = default 512kbit; 0/off disables; or env TURNVPN_COVER)")
@@ -99,6 +105,7 @@ func parseCLI(args []string) (cliOpts, error) {
 			Mode: *mode, WGKey: *wgKey, WGServerPub: *wgServerPub, WGAddr: *wgAddr, MTU: *mtu,
 			Endpoint: *endpoint, Peer: *peer, Secret: *secret, Identity: *identity,
 			VKLink: *vkLink, Token: *token, AppKey: *appKey,
+			TurnServer: *turnServer, TurnUser: *turnUser, TurnPass: *turnPass,
 			Bypass: splitCSV(*bypass), BypassCIDRs: splitCSV(*bypassCIDRs),
 			Cover: *coverTarget,
 		},
@@ -235,6 +242,9 @@ func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
 		VKLink:         fc.VKLink,
 		Token:          fc.Token,
 		AppKey:         fc.AppKey,
+		TurnServer:     fc.TurnServer,
+		TurnUser:       fc.TurnUser,
+		TurnPass:       fc.TurnPass,
 		BypassHosts:    bypassHosts(fc),
 		BypassCIDRs:    fc.BypassCIDRs,
 		CoverBPS:       coverBPS(fc.Cover),
@@ -317,6 +327,9 @@ func bypassHosts(fc fileConfig) []string {
 	case wgengine.ModeCall:
 		if fc.Peer != "" {
 			out = append(out, fc.Peer)
+		}
+		if fc.TurnServer != "" {
+			out = append(out, fc.TurnServer)
 		}
 	}
 	return out

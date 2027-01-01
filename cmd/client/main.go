@@ -35,6 +35,7 @@ import (
 
 	"github.com/pristupaanastasia/turnvpn/internal/authdtls"
 	"github.com/pristupaanastasia/turnvpn/internal/captcha"
+	"github.com/pristupaanastasia/turnvpn/internal/carrier"
 	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/okapi"
 	"github.com/pristupaanastasia/turnvpn/internal/socks"
@@ -76,6 +77,9 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:1080", "local SOCKS5 listen address")
 	peer := flag.String("peer", "", "VPS exit host:port (running `server`); comma-separated list rotates across exits")
 	vkLink := flag.String("vk-link", "", "VK call join link token (from vk.ru/call/join/<token>)")
+	turnServer := flag.String("turn-server", "", "TURN host:port to use instead of fetching credentials from a VK call")
+	turnUser := flag.String("turn-user", "", "TURN username (REST form expiry:label); required with -turn-server")
+	turnPass := flag.String("turn-pass", "", "TURN password; required with -turn-server")
 	token := flag.String("token", "", "VK per-call guest token (a.token); or env TURN_CALL_TOKEN")
 	appKey := flag.String("app-key", "CGMMEJLGDIHBABABA", "OK application_key (public web-client key)")
 	secret := flag.String("secret", "", "shared secret for mutual DTLS auth, must match the server (or env TURNVPN_SECRET); REQUIRED")
@@ -102,6 +106,15 @@ func main() {
 	if *token == "" {
 		*token = os.Getenv("TURN_CALL_TOKEN")
 	}
+	if *turnServer == "" {
+		*turnServer = os.Getenv("TURNVPN_TURN_SERVER")
+	}
+	if *turnUser == "" {
+		*turnUser = os.Getenv("TURNVPN_TURN_USER")
+	}
+	if *turnPass == "" {
+		*turnPass = os.Getenv("TURNVPN_TURN_PASS")
+	}
 	if *secret == "" {
 		*secret = os.Getenv("TURNVPN_SECRET")
 	}
@@ -114,8 +127,14 @@ func main() {
 	if *coverStr == "" {
 		*coverStr = os.Getenv("TURNVPN_COVER")
 	}
-	if *peer == "" || *vkLink == "" {
-		log.Fatal("usage: client -peer vps:port -vk-link <link> -secret <shared> -wg-key <hex> -wg-server-pub <hex> [-token <call-token>] [-wg-addr 10.6.0.2] [-listen 127.0.0.1:1080]")
+	if *peer == "" || (*vkLink == "" && *turnServer == "") {
+		log.Fatal("usage: client -peer vps:port (-vk-link <link> | -turn-server host:port -turn-user <user> -turn-pass <pass>) -secret <shared> -wg-key <hex> -wg-server-pub <hex> [-token <call-token>] [-wg-addr 10.6.0.2] [-listen 127.0.0.1:1080]")
+	}
+	if *turnServer != "" && (*turnUser == "" || *turnPass == "") {
+		log.Fatal("client: -turn-server requires -turn-user and -turn-pass")
+	}
+	if *turnServer != "" {
+		*turnServer = carrier.NormalizeTurnAddr(*turnServer)
 	}
 	if *secret == "" {
 		log.Fatal("client: -secret (or env TURNVPN_SECRET) is required and must match the server")
@@ -156,10 +175,15 @@ func main() {
 		log.Fatal("client: -peer is required (one or more VPS exits, comma-separated)")
 	}
 
-	// Credential source: an explicit -token uses the human-in-the-loop path;
-	// otherwise the pluggable solver wired here.
+	// Credential source: explicit TURN REST creds for a lab coturn, an explicit
+	// -token for the human-in-the-loop VK path, otherwise the pluggable solver.
 	var creds CredsFunc
-	if cfg.token != "" {
+	if *turnServer != "" {
+		user, pass, addr := *turnUser, *turnPass, *turnServer
+		creds = func(context.Context, string, int) (string, string, string, error) {
+			return user, pass, addr, nil
+		}
+	} else if cfg.token != "" {
 		creds = defaultCreds(cfg)
 	} else {
 		dialer := dnsdialer.New(

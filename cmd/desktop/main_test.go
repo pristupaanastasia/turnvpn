@@ -28,9 +28,9 @@ func TestBypassHostsAddsTransportEndpoint(t *testing.T) {
 	if !contains(direct, "vps:51820") || !contains(direct, "8.8.8.8") {
 		t.Errorf("direct bypass = %v, want VPS endpoint + extras", direct)
 	}
-	call := bypassHosts(fileConfig{Mode: string(wgengine.ModeCall), Peer: "vps:56000"})
-	if !contains(call, "vps:56000") {
-		t.Errorf("call bypass = %v, want the peer", call)
+	call := bypassHosts(fileConfig{Mode: string(wgengine.ModeCall), Peer: "vps:56000", TurnServer: "turn.example:3478"})
+	if !contains(call, "vps:56000") || !contains(call, "turn.example:3478") {
+		t.Errorf("call bypass = %v, want the peer and the TURN server", call)
 	}
 }
 
