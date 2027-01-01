@@ -3,6 +3,7 @@ package labcall
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,7 +13,10 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/pion/dtls/v3"
 	"github.com/pion/webrtc/v4"
+
+	"github.com/pristupaanastasia/turnvpn/internal/authdtls"
 )
 
 func TestSignalingURL(t *testing.T) {
@@ -94,6 +98,134 @@ func TestLiveTurnlabSignaling(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 	t.Fatalf("live peers did not connect: %v %v", a.states(), b.states())
+}
+
+func TestInCallTunnelDTLS(t *testing.T) {
+	srv := newFakeLab(t)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	exit, err := Join(ctx, Config{URL: srv.URL, Name: "turnvpn-exit", TunnelPeer: "turnvpn"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exit.Close()
+	client, err := Join(ctx, Config{URL: srv.URL, Name: "turnvpn", TunnelPeer: "turnvpn-exit"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	exitPC, err := exit.WaitTunnel(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientPC, err := client.WaitTunnel(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const secret = "lab-dtls"
+	accepted := make(chan net.Conn, 1)
+	started := make(chan struct{})
+	go func() {
+		c, err := dtls.ServerWithOptions(exitPC, dummyAddr{},
+			dtls.WithPSK(authdtls.PSK(secret)),
+			dtls.WithPSKIdentityHint(authdtls.IdentityHint()),
+			dtls.WithCipherSuites(authdtls.Cipher),
+			dtls.WithExtendedMasterSecret(dtls.RequireExtendedMasterSecret),
+		)
+		if err != nil {
+			return
+		}
+		close(started)
+		hctx, hcancel := context.WithTimeout(ctx, 15*time.Second)
+		defer hcancel()
+		if err := c.HandshakeContext(hctx); err != nil {
+			_ = c.Close()
+			return
+		}
+		accepted <- c
+	}()
+
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("dtls server did not start")
+	}
+
+	cli, err := DialDTLS(ctx, clientPC, secret, "")
+	if err != nil {
+		t.Fatalf("client dtls: %v", err)
+	}
+	defer cli.Close()
+	var srvConn net.Conn
+	select {
+	case srvConn = <-accepted:
+	case <-ctx.Done():
+		t.Fatal("server dtls did not complete")
+	}
+	defer srvConn.Close()
+	if _, err := cli.Write([]byte("hello-dtls")); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 32)
+	_ = srvConn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, err := srvConn.Read(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "hello-dtls" {
+		t.Fatalf("got %q", buf[:n])
+	}
+}
+
+func TestInCallTunnelDatachannel(t *testing.T) {
+	srv := newFakeLab(t)
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	exit, err := Join(ctx, Config{
+		URL: srv.URL, Room: "lab", Name: "turnvpn-exit", ForceRelay: false,
+		TunnelPeer: "turnvpn",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer exit.Close()
+
+	client, err := Join(ctx, Config{
+		URL: srv.URL, Room: "lab", Name: "turnvpn", ForceRelay: false,
+		TunnelPeer: "turnvpn-exit",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	a, err := exit.WaitTunnel(ctx)
+	if err != nil {
+		t.Fatalf("exit tunnel: %v", err)
+	}
+	b, err := client.WaitTunnel(ctx)
+	if err != nil {
+		t.Fatalf("client tunnel: %v", err)
+	}
+	if _, err := b.WriteTo([]byte("ping-datagram"), dummyAddr{}); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	_ = a.SetReadDeadline(time.Now().Add(5 * time.Second))
+	n, _, err := a.ReadFrom(buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(buf[:n]) != "ping-datagram" {
+		t.Fatalf("got %q", buf[:n])
+	}
 }
 
 func TestJoinAndMeshTwoPeers(t *testing.T) {
@@ -248,6 +380,17 @@ func (f *fakeLab) serve(ws *websocket.Conn) {
 			f.mu.Unlock()
 			if dest != nil {
 				dest.send(map[string]any{"type": "signal", "from": me.id, "data": json.RawMessage(out.Data)})
+			}
+		case "ice-refresh":
+			if me != nil {
+				me.send(map[string]any{
+					"type": "ice",
+					"ice": iceBlock{ICEServers: []iceServer{{
+						URLs:       []string{"turn:203.0.113.9:3478?transport=udp"},
+						Username:   "1000:lab:" + me.id,
+						Credential: "lab-secret",
+					}}},
+				})
 			}
 		case "leave":
 			if me != nil {

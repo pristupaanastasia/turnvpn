@@ -6,6 +6,41 @@
 
 ---
 
+## 2027-01-01 — turnlab: туннель внутри одной call-аллокации ✅
+
+**Stage:** peer presence / in-call tunnel · **Verdict:** ✅ coturn видит только relay-пиры; SOCKS→example.com HTTP 200; call-guard не снимал сессию
+
+- **Tried:** локальный coturn 4.6.1 + signaling + call-guard (без Docker).
+  `server` на `127.0.0.1:56000`, `labexit` и `client` в комнате `lab`,
+  `-lab-relay`. Затем `curl --socks5-hostname 127.0.0.1:1080 https://example.com`
+  и `ps` CLI coturn.
+- **Result:** клиент: `in-call tunnel established (datachannel, no foreign TURN peer)`.
+  curl → HTTP 200, 577 байт. `ps`: 4 сессии (UDP+TCP на каждого из двух пиров),
+  peers только `172.30.0.2` и порты `49161/49170/49175/49194`. Строки `:56000`
+  нет. Guard: `foreign-peer: 0`, `live_usernames: 2`.
+- **Evidence:** coturn CLI `ps`, `/state` call-guard, лог клиента.
+- **Conclusion:** туннель внутри PeerConnection убирает foreign-peer, из-за
+  которого сторож снимал вторую аллокацию. Форма аллокации совпадает с обычным
+  участником звонка.
+- **Next:** владелец повторяет на `make up` turnlab (Docker) с тем же
+  `labexit` + `client`.
+
+## 2027-01-01 — VK: туннель внутри SFU-сессии невозможен ❌
+
+**Stage:** peer presence / VK · **Verdict:** ❌ стена SFU, обход не делаем
+
+- **Tried:** сверка с уже записанным Variant A (datachannel) и текущим `-vk-peer`.
+- **Result:** живой VK SFU не ретранслирует произвольный datachannel до VPS
+  владельца. Канал `animoji` эфемерный, кадры серверные, инъекции не доходят
+  (LAB 2026-11-17). Второй TURN Allocate на VPS снова даёт чужой пир реле.
+- **Evidence:** LAB.md 2026-11-17 Variant A; текущий `-vk-peer` только отвечает
+  SFU и не несёт WG.
+- **Conclusion:** для VK оставляем честный отказ. Старый путь REST→TURN→VPS
+  работает и остаётся детектируемым. In-call туннель — только turnlab, где
+  второй участник (`labexit`) свой.
+- **Next:** не маскировать VK-путь под «одну легитимную аллокацию», пока SFU
+  не даст канал до своего выхода.
+
 ## 2027-01-01 — turnlab: turnvpn входит в комнату как WebRTC-участник ✅
 
 **Stage:** peer presence / turnlab · **Verdict:** ✅ сигналинг + ICE + datachannel на живом signaling turnlab

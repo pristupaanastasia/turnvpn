@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"sync"
 	"time"
 
@@ -19,6 +20,10 @@ type Config struct {
 	Room       string // default "lab"
 	Name       string // default "turnvpn"
 	ForceRelay bool   // ICE relay-only, matching the lab browser default
+	// TunnelPeer, when set, opens the "turnvpn" datachannel toward the room
+	// participant with that display name. The WireGuard/DTLS tunnel then rides
+	// inside this call peer instead of a second TURN allocation.
+	TunnelPeer string
 	Logf       func(string, ...any)
 }
 
@@ -35,7 +40,11 @@ type Session struct {
 
 	mu    sync.Mutex
 	pcs   map[string]*peerLink
+	names map[string]string
 	creds struct{ user, pass, addr string }
+
+	tunnelReady chan net.PacketConn
+	tunnelPC    net.PacketConn
 
 	writeMu     sync.Mutex
 	cancel      context.CancelFunc
@@ -90,6 +99,8 @@ func Join(ctx context.Context, cfg Config) (*Session, error) {
 		ws:          ws,
 		api:         api,
 		pcs:         make(map[string]*peerLink),
+		names:       make(map[string]string),
+		tunnelReady: make(chan net.PacketConn, 1),
 		cancel:      cancel,
 		done:        make(chan struct{}),
 		refreshDone: make(chan struct{}),
@@ -111,6 +122,9 @@ func Join(ctx context.Context, cfg Config) (*Session, error) {
 	s.peerID = welcome.PeerID
 	s.room = welcome.Room
 	s.ice = welcome.ICE
+	for _, p := range welcome.Peers {
+		s.noteName(p.ID, p.Name)
+	}
 	user, pass, addr, err := TURNCreds(welcome.ICE)
 	if err != nil {
 		cancel()
@@ -223,6 +237,7 @@ func (s *Session) handle(ctx context.Context, msg inbound) error {
 	switch msg.Type {
 	case "peer-joined":
 		// Existing participants offer to the newcomer, matching web/app.js.
+		s.noteName(msg.PeerID, msg.Name)
 		return s.callPeer(ctx, msg.PeerID)
 	case "signal":
 		return s.onSignal(ctx, msg.From, msg.Data)
@@ -299,7 +314,10 @@ func (s *Session) makePC(ctx context.Context, peerID string, offerer bool) (*pee
 		s.logf("labcall: pc %s: %s", peerID, st)
 	})
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-		dc.OnOpen(func() { s.logf("labcall: datachannel from %s open", peerID) })
+		dc.OnOpen(func() { s.logf("labcall: datachannel %s from %s open", dc.Label(), peerID) })
+		if dc.Label() == TunnelLabel {
+			s.attachTunnel(dc)
+		}
 	})
 	if offerer {
 		dc, err := pc.CreateDataChannel("lab-load", nil)
@@ -309,6 +327,15 @@ func (s *Session) makePC(ctx context.Context, peerID string, offerer bool) (*pee
 			return nil, err
 		}
 		dc.OnOpen(func() { s.logf("labcall: datachannel to %s open", peerID) })
+		if s.wantsTunnel(peerID) {
+			tdc, err := pc.CreateDataChannel(TunnelLabel, nil)
+			if err != nil {
+				peerCancel()
+				pc.Close()
+				return nil, err
+			}
+			s.attachTunnel(tdc)
+		}
 	}
 
 	s.mu.Lock()

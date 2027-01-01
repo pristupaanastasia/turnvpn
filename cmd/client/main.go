@@ -84,6 +84,7 @@ func main() {
 	labRoom := flag.String("lab-room", "lab", "turnlab room name")
 	labName := flag.String("lab-name", "turnvpn", "display name in the turnlab room")
 	labRelay := flag.Bool("lab-relay", true, "force ICE relay through the lab TURN (matches the browser default)")
+	labExitName := flag.String("lab-exit-name", "turnvpn-exit", "display name of the labexit peer that bridges the in-call tunnel to cmd/server")
 	turnServer := flag.String("turn-server", "", "TURN host:port to use instead of fetching credentials from a VK call")
 	turnUser := flag.String("turn-user", "", "TURN username (REST form expiry:label); required with -turn-server")
 	turnPass := flag.String("turn-pass", "", "TURN password; required with -turn-server")
@@ -134,7 +135,7 @@ func main() {
 	if *coverStr == "" {
 		*coverStr = os.Getenv("TURNVPN_COVER")
 	}
-	if *peer == "" || (*vkLink == "" && *turnServer == "" && *labURL == "") {
+	if (*peer == "" && *labURL == "") || (*vkLink == "" && *turnServer == "" && *labURL == "") {
 		log.Fatal("usage: client -peer vps:port (-vk-link <link> | -lab-url http://127.0.0.1:8080 | -turn-server host:port -turn-user <user> -turn-pass <pass>) -secret <shared> -wg-key <hex> -wg-server-pub <hex> [-token <call-token>] [-vk-peer] [-lab-room lab] [-wg-addr 10.6.0.2] [-listen 127.0.0.1:1080]")
 	}
 	if *vkPeer && *vkLink == "" {
@@ -184,7 +185,7 @@ func main() {
 		}
 		peerAddrs = append(peerAddrs, a)
 	}
-	if len(peerAddrs) == 0 {
+	if len(peerAddrs) == 0 && *labURL == "" {
 		log.Fatal("client: -peer is required (one or more VPS exits, comma-separated)")
 	}
 
@@ -198,7 +199,8 @@ func main() {
 	if *labURL != "" {
 		joinCtx, joinCancel := context.WithTimeout(ctx, 20*time.Second)
 		sess, err := labcall.Join(joinCtx, labcall.Config{
-			URL: *labURL, Room: *labRoom, Name: *labName, ForceRelay: *labRelay, Logf: log.Printf,
+			URL: *labURL, Room: *labRoom, Name: *labName, ForceRelay: *labRelay,
+			TunnelPeer: *labExitName, Logf: log.Printf,
 		})
 		joinCancel()
 		if err != nil {
@@ -229,10 +231,10 @@ func main() {
 		creds = func(context.Context, string, int) (string, string, string, error) {
 			return user, pass, addr, nil
 		}
-	case labSess != nil:
+	case labSess != nil && *turnServer == "":
+		// In-call path: no second TURN allocation. Creds are unused.
 		creds = func(context.Context, string, int) (string, string, string, error) {
-			user, pass, addr := labSess.Creds()
-			return user, pass, addr, nil
+			return "", "", "", nil
 		}
 	case vkSess != nil:
 		creds = func(context.Context, string, int) (string, string, string, error) {
@@ -252,7 +254,7 @@ func main() {
 		}
 	}
 
-	t := &tunnel{cfg: cfg, peers: peerAddrs, creds: creds, refresh: *refresh}
+	t := &tunnel{cfg: cfg, peers: peerAddrs, creds: creds, refresh: *refresh, lab: labSess, labInCall: labSess != nil && *turnServer == ""}
 	go t.run(ctx)
 
 	ln, err := net.Listen("tcp", cfg.listen)
@@ -293,11 +295,13 @@ func (r *clientRef) teardown() {
 // background run() goroutine that proactively re-establishes it before the TURN
 // credentials expire. get() hands out the current live client.
 type tunnel struct {
-	cfg     config
-	peers   []*net.UDPAddr
-	peerIdx int
-	creds   CredsFunc
-	refresh time.Duration
+	cfg       config
+	peers     []*net.UDPAddr
+	peerIdx   int
+	creds     CredsFunc
+	refresh   time.Duration
+	lab       *labcall.Session
+	labInCall bool
 
 	mu  sync.Mutex
 	cur *clientRef
@@ -340,6 +344,12 @@ func (t *tunnel) run(ctx context.Context) {
 			cur.teardown() // old torn down only after the replacement is live
 		}
 		cur = ref
+		if t.labInCall {
+			// The in-call datachannel stays up for the life of the lab session.
+			// A second DTLS handshake on the same channel would mix records.
+			<-ctx.Done()
+			break
+		}
 		if !sleepCtx(ctx, t.refresh) {
 			break
 		}
@@ -354,6 +364,9 @@ func (t *tunnel) run(ctx context.Context) {
 // establish gets fresh TURN creds, opens the DTLS carrier through a TURN allocation,
 // and brings a WireGuard client up over it.
 func (t *tunnel) establish(ctx context.Context) (*clientRef, error) {
+	if t.labInCall {
+		return t.establishLab(ctx)
+	}
 	cfg := t.cfg
 	peerAddr := t.peers[t.peerIdx%len(t.peers)]
 	t.peerIdx++
@@ -444,6 +457,40 @@ func (t *tunnel) establish(ctx context.Context) (*clientRef, error) {
 		return fail(fmt.Errorf("wireguard: %w", err))
 	}
 	log.Printf("client: tunnel established (relay %s)", relay.LocalAddr())
+	return &clientRef{client: client, closers: closers}, nil
+}
+
+// establishLab carries WireGuard/DTLS inside the lab PeerConnection. It does
+// not Allocate a second TURN session and does not CreatePermission toward the
+// VPN exit.
+func (t *tunnel) establishLab(ctx context.Context) (*clientRef, error) {
+	cfg := t.cfg
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	pc, err := t.lab.WaitTunnel(waitCtx)
+	if err != nil {
+		return nil, fmt.Errorf("lab tunnel: %w", err)
+	}
+	dconn, err := labcall.DialDTLS(ctx, pc, cfg.secret, cfg.identity)
+	if err != nil {
+		return nil, err
+	}
+	closers := []io.Closer{dconn}
+	carrierConn, stopCover := cover.AttachClient(dconn, cfg.cover)
+	closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
+	client, err := wgclient.New(carrierConn, wgclient.Config{
+		PrivKey:   cfg.wgPriv,
+		ServerPub: cfg.wgServerPub,
+		Address:   cfg.wgAddr,
+		MTU:       cfg.mtu,
+		Shape:     cfg.shape,
+		Logf:      log.Printf,
+	})
+	if err != nil {
+		closeAll(closers)
+		return nil, fmt.Errorf("wireguard: %w", err)
+	}
+	log.Printf("client: in-call tunnel established (datachannel, no foreign TURN peer)")
 	return &clientRef{client: client, closers: closers}, nil
 }
 
