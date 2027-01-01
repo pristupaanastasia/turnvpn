@@ -192,7 +192,7 @@ func dialSignaling(ctx context.Context, desc *okapi.Descriptor, params wttranspo
 	if err != nil {
 		return nil, nil, err
 	}
-	ws, err := dialWS(sigURL)
+	ws, err := dialWS(ctx, sigURL)
 	if err != nil {
 		return nil, nil, err
 	}

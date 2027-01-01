@@ -37,10 +37,11 @@ type Session struct {
 	pcs   map[string]*peerLink
 	creds struct{ user, pass, addr string }
 
-	writeMu sync.Mutex
-	cancel  context.CancelFunc
-	done    chan struct{}
-	logf    func(string, ...any)
+	writeMu     sync.Mutex
+	cancel      context.CancelFunc
+	done        chan struct{}
+	refreshDone chan struct{}
+	logf        func(string, ...any)
 }
 
 type peerLink struct {
@@ -49,6 +50,7 @@ type peerLink struct {
 	remoteSet     bool
 	pendingRemote []webrtc.ICECandidateInit
 	track         *webrtc.TrackLocalStaticSample
+	cancel        context.CancelFunc
 }
 
 // Join dials lab signaling, enters the room, and starts the mesh WebRTC loop.
@@ -84,13 +86,14 @@ func Join(ctx context.Context, cfg Config) (*Session, error) {
 
 	runCtx, cancel := context.WithCancel(context.Background())
 	s := &Session{
-		cfg:    cfg,
-		ws:     ws,
-		api:    api,
-		pcs:    make(map[string]*peerLink),
-		cancel: cancel,
-		done:   make(chan struct{}),
-		logf:   cfg.Logf,
+		cfg:         cfg,
+		ws:          ws,
+		api:         api,
+		pcs:         make(map[string]*peerLink),
+		cancel:      cancel,
+		done:        make(chan struct{}),
+		refreshDone: make(chan struct{}),
+		logf:        cfg.Logf,
 	}
 
 	if err := s.send(joinMsg{Type: "join", Room: cfg.Room, Name: cfg.Name}); err != nil {
@@ -143,6 +146,7 @@ func (s *Session) Close() error {
 	s.writeMu.Unlock()
 	_ = s.ws.Close()
 	<-s.done
+	<-s.refreshDone
 	s.hangupAll()
 	return nil
 }
@@ -181,7 +185,6 @@ func (s *Session) loop(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		_ = s.ws.SetReadDeadline(time.Now().Add(60 * time.Second))
 		_, raw, err := s.ws.ReadMessage()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -201,6 +204,7 @@ func (s *Session) loop(ctx context.Context) {
 }
 
 func (s *Session) refreshLoop(ctx context.Context) {
+	defer close(s.refreshDone)
 	t := time.NewTicker(iceRefreshEvery)
 	defer t.Stop()
 	for {
@@ -277,9 +281,10 @@ func (s *Session) makePC(ctx context.Context, peerID string, offerer bool) (*pee
 		pc.Close()
 		return nil, err
 	}
-	go pumpSilence(ctx, track)
+	peerCtx, peerCancel := context.WithCancel(ctx)
+	go pumpSilence(peerCtx, track)
 
-	link := &peerLink{pc: pc, offerer: offerer, track: track}
+	link := &peerLink{pc: pc, offerer: offerer, track: track, cancel: peerCancel}
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
 		if c == nil {
@@ -299,6 +304,7 @@ func (s *Session) makePC(ctx context.Context, peerID string, offerer bool) (*pee
 	if offerer {
 		dc, err := pc.CreateDataChannel("lab-load", nil)
 		if err != nil {
+			peerCancel()
 			pc.Close()
 			return nil, err
 		}
@@ -307,6 +313,9 @@ func (s *Session) makePC(ctx context.Context, peerID string, offerer bool) (*pee
 
 	s.mu.Lock()
 	if old := s.pcs[peerID]; old != nil {
+		if old.cancel != nil {
+			old.cancel()
+		}
 		old.pc.Close()
 	}
 	s.pcs[peerID] = link
@@ -493,8 +502,13 @@ func (s *Session) hangup(peerID string) {
 	link := s.pcs[peerID]
 	delete(s.pcs, peerID)
 	s.mu.Unlock()
-	if link != nil && link.pc != nil {
-		_ = link.pc.Close()
+	if link != nil {
+		if link.cancel != nil {
+			link.cancel()
+		}
+		if link.pc != nil {
+			_ = link.pc.Close()
+		}
 	}
 }
 

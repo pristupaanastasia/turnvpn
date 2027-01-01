@@ -1,6 +1,7 @@
 package vkpeer
 
 import (
+	"context"
 	"fmt"
 	"sync"
 
@@ -13,13 +14,14 @@ import (
 type wsTransport struct {
 	conn *websocket.Conn
 	msgs chan []byte
+	quit chan struct{}
 
 	closeOnce sync.Once
 	writeMu   sync.Mutex
 }
 
 func newWSTransport(conn *websocket.Conn) *wsTransport {
-	t := &wsTransport{conn: conn, msgs: make(chan []byte, 32)}
+	t := &wsTransport{conn: conn, msgs: make(chan []byte, 32), quit: make(chan struct{})}
 	go t.readLoop()
 	return t
 }
@@ -35,6 +37,7 @@ func (t *wsTransport) Messages() <-chan []byte { return t.msgs }
 func (t *wsTransport) Close() error {
 	var err error
 	t.closeOnce.Do(func() {
+		close(t.quit)
 		err = t.conn.Close()
 	})
 	return err
@@ -47,12 +50,16 @@ func (t *wsTransport) readLoop() {
 		if err != nil {
 			return
 		}
-		t.msgs <- raw
+		select {
+		case t.msgs <- raw:
+		case <-t.quit:
+			return
+		}
 	}
 }
 
-func dialWS(signalingURL string) (*wsTransport, error) {
-	conn, _, err := websocket.DefaultDialer.Dial(signalingURL, nil)
+func dialWS(ctx context.Context, signalingURL string) (*wsTransport, error) {
+	conn, _, err := websocket.DefaultDialer.DialContext(ctx, signalingURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("vkpeer: dial ws: %w", err)
 	}
