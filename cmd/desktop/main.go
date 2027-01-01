@@ -65,7 +65,8 @@ type fileConfig struct {
 	VKPeer      bool     `json:"vk_peer"`
 	Bypass      []string `json:"bypass"`
 	BypassCIDRs []string `json:"bypass_cidrs"`
-	Cover       string   `json:"cover"` // call mode: bitrate, "off", or empty = default
+	Cover       string   `json:"cover"`        // call mode: bitrate, "off", or empty = default
+	CoverJitter string   `json:"cover_jitter"` // call mode: jitter fraction/percent, "off", or empty = default
 }
 
 // cliOpts is the parsed command line.
@@ -107,6 +108,7 @@ func parseCLI(args []string) (cliOpts, error) {
 	bypass := fs.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
 	bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated CIDRs routed around the tunnel (split tunnel, e.g. Russian subnets)")
 	coverTarget := fs.String("cover", env("TURNVPN_COVER"), "call mode: upstream cover-traffic target, e.g. 512kbit (empty = default 512kbit; 0/off disables; or env TURNVPN_COVER)")
+	coverJitterFlag := fs.String("cover-jitter", env("TURNVPN_COVER_JITTER"), "call mode: cover interval jitter, e.g. 0.3 or 30% (empty = default 0.3; 0/off disables; or env TURNVPN_COVER_JITTER)")
 	if err := fs.Parse(args); err != nil {
 		return cliOpts{}, err
 	}
@@ -118,7 +120,7 @@ func parseCLI(args []string) (cliOpts, error) {
 			TurnServer: *turnServer, TurnUser: *turnUser, TurnPass: *turnPass,
 			LabURL: *labURL, LabRoom: *labRoom, LabName: *labName, LabRelay: labRelay, VKPeer: *vkPeer,
 			Bypass: splitCSV(*bypass), BypassCIDRs: splitCSV(*bypassCIDRs),
-			Cover: *coverTarget,
+			Cover: *coverTarget, CoverJitter: *coverJitterFlag,
 		},
 		genkey:     *genkey,
 		configPath: *configPath,
@@ -150,6 +152,9 @@ func resolveConfig(o cliOpts) (fileConfig, error) {
 	}
 	fc = fc.withDefaults()
 	if _, err := cover.ParseTarget(fc.Cover); err != nil {
+		return fileConfig{}, err
+	}
+	if _, err := cover.ParseJitter(fc.CoverJitter); err != nil {
 		return fileConfig{}, err
 	}
 	return fc, nil
@@ -264,6 +269,7 @@ func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
 		BypassHosts:    bypassHosts(fc),
 		BypassCIDRs:    fc.BypassCIDRs,
 		CoverBPS:       coverBPS(fc.Cover),
+		CoverJitter:    coverJitter(fc.CoverJitter),
 		Logf:           logf,
 	}
 }
@@ -285,6 +291,19 @@ func coverBPS(s string) int {
 		return -1
 	}
 	if n == 0 && s != "" {
+		return -1
+	}
+	return n
+}
+
+// coverJitter maps the CLI/JSON jitter setting onto wgengine.Config. Empty keeps
+// the engine default. "off"/"0" becomes negative so the engine disables jitter.
+func coverJitter(s string) float64 {
+	n, err := cover.ParseJitter(s)
+	if err != nil {
+		return -1
+	}
+	if n == 0 {
 		return -1
 	}
 	return n

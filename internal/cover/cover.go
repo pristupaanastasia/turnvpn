@@ -31,6 +31,10 @@ import (
 // upstream without saturating the tunnel.
 const DefaultBytesPerSec = 512_000 / 8
 
+// DefaultJitter is the relative interval/size wobble applied when the operator
+// does not pick one: ±30%, enough that the cover stream is not a metronome.
+const DefaultJitter = 0.30
+
 const (
 	// MinSize and MaxSize bound cover payloads so they sit in the same size
 	// range as WebRTC media (small audio-like frames through ~MTU video packets)
@@ -109,4 +113,33 @@ func ParseTarget(s string) (int, error) {
 		return 0, fmt.Errorf("cover: bad target %q", s)
 	}
 	return int(v * mult / 8), nil
+}
+
+// ParseJitter parses a cover jitter setting. Empty means DefaultJitter. "0",
+// "off", "false", "no", "disable" and "disabled" turn jitter off (a steady
+// metronome). Any other value is a relative fraction ("0.3") or a percent
+// ("30%"). The result is clamped to [0, 0.9].
+func ParseJitter(s string) (float64, error) {
+	s = strings.TrimSpace(strings.ToLower(s))
+	switch s {
+	case "":
+		return DefaultJitter, nil
+	case "0", "off", "false", "no", "disable", "disabled":
+		return 0, nil
+	}
+	pct := strings.HasSuffix(s, "%")
+	if pct {
+		s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil || v < 0 {
+		return 0, fmt.Errorf("cover: bad jitter %q", s)
+	}
+	if pct || v > 1 {
+		v = v / 100
+	}
+	if v > 0.9 {
+		v = 0.9
+	}
+	return v, nil
 }

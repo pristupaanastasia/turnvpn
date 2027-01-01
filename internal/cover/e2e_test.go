@@ -47,6 +47,7 @@ func TestCoverDoesNotBreakTunnel(t *testing.T) {
 		ServerPrivKey: serverPriv,
 		Peers:         []wggw.Peer{{PubKey: clientPub, AllowedIP: clientIP + "/32"}},
 		MTU:           1420,
+		Shape:         375_000, // 3 Mbit/s, the server default egress cap
 		Logf:          t.Logf,
 		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
 			if addr != routedTarget {

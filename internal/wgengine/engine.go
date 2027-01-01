@@ -83,6 +83,10 @@ type Config struct {
 	// package default (on). Negative disables cover.
 	CoverBPS int
 
+	// CoverJitter is the call-mode cover interval wobble. 0 means the package
+	// default. Negative disables jitter.
+	CoverJitter float64
+
 	// BypassHosts are hosts (or "host:port") whose traffic must leave via the
 	// physical gateway, never the tunnel — otherwise the transport's own packets
 	// loop. Direct mode must include the VPS; call mode must include the TURN relay.
@@ -229,7 +233,10 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 				if coverRate < 0 {
 					coverRate = 0
 				}
-				ccCover, stopCover := cover.AttachClient(dconn, coverRate)
+				ccCover, stopCover := cover.AttachClientOpts(dconn, cover.Options{
+					BytesPerSec: coverRate,
+					Jitter:      coverJitter(cfg.CoverJitter),
+				})
 				closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
 				bind = wgbind.New(ccCover)
 			}
@@ -281,7 +288,10 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 		if coverRate < 0 {
 			coverRate = 0
 		}
-		ccCover, stopCover := cover.AttachClient(cc, coverRate)
+		ccCover, stopCover := cover.AttachClientOpts(cc, cover.Options{
+			BytesPerSec: coverRate,
+			Jitter:      coverJitter(cfg.CoverJitter),
+		})
 		closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
 		bind = wgbind.New(ccCover)
 	default:
@@ -408,6 +418,18 @@ func (realPlatform) installSplitRoutes(cidrs []string, logf func(string, ...any)
 type closerFunc func() error
 
 func (f closerFunc) Close() error { return f() }
+
+// coverJitter maps Config.CoverJitter onto cover.Options.Jitter: 0 keeps the
+// package default, negative turns jitter off.
+func coverJitter(v float64) float64 {
+	if v == 0 {
+		return cover.DefaultJitter
+	}
+	if v < 0 {
+		return 0
+	}
+	return v
+}
 
 // hostIP extracts the bare IP string from "host" or "host:port", resolving a name.
 func hostIP(hostport string) (string, error) {

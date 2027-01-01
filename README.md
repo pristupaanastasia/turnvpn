@@ -40,7 +40,9 @@
 **cover-трафик** вверх по туннелю: шумовые датаграммы того же DTLS-кадра, что и
 настоящие пакеты, чтобы исходящее направление меньше выдавало «тихий аплинк»
 браузинга. Это маскировка *рисунка* трафика, не ещё один слой шифрования; сервер
-после расшифровки эти пакеты молча отбрасывает.
+после расшифровки эти пакеты молча отбрасывает. Сервер по умолчанию ещё и
+ограничивает исходящий трафик **3 Мбит/с на клиента**, чтобы поток оставался
+в конверте обычного видеозвонка.
 
 ---
 
@@ -295,10 +297,14 @@ SFU не даёт прозрачный байтовый datachannel до сво�
 комнате). Android пока ходит старым путём TURN→VPS.
 
 QUIC/HTTP-3 и прочий UDP идут через туннель наравне с TCP. DNS резолвится на VPS.
-**Флаги:** `-peer a,b` — несколько выходов (ротация); `-shape 2mbit` — шейп битрейта
-под «конверт» звонка; `-cover 512kbit` — целевой битрейт исходящего cover-трафика
+**Флаги:** `-peer a,b` — несколько выходов (ротация); `-shape` на клиенте — исходящий
+шейп (по умолчанию без лимита); на сервере `-shape` — **per-client** потолок
+исходящего трафика (по умолчанию **`3mbit`**, `-shape off` снимает лимит; то же
+через `TURNVPN_SHAPE`); `-cover 512kbit` — целевой битрейт исходящего cover-трафика
 (по умолчанию **включён**, `512kbit`; `-cover 0` или `-cover off` выключает; то же
-через `TURNVPN_COVER`); `-keyring`/`-identity` — per-client DTLS-доступ;
+через `TURNVPN_COVER`); `-cover-jitter 0.3` — дрожание интервалов cover
+(по умолчанию `0.3`, `0`/`off` выключает; `TURNVPN_COVER_JITTER`);
+`-keyring`/`-identity` — per-client DTLS-доступ;
 `-turn-server` / `-turn-user` / `-turn-pass` — свой TURN вместо кредов звонка VK;
 `-lab-url` / `-lab-room` / `-lab-name` — войти в комнату turnlab как участник;
 `-vk-peer` — войти в звонок VK как WebRTC-участник.
@@ -328,8 +334,30 @@ Cover не зависит от источника TURN-кредов: и путь
 |------|-----|----------------|
 | `-cover` / `TURNVPN_COVER` | `cmd/client`, `cmd/desktop` (`-mode call`), JSON `"cover"` | `512kbit` (вкл.) |
 | `-cover 0` / `-cover off` | то же | выкл. |
-| Android `Start` / `StartWithTURN` | ядро `mobile` | всегда `512kbit`, отдельного тумблера пока нет |
+| `-cover-jitter` / `TURNVPN_COVER_JITTER` | `cmd/client`, `cmd/desktop`, JSON `"cover_jitter"` | `0.3` (±30%) |
+| `-cover-jitter 0` / `off` | то же | ровный интервал, без дрожания |
+| Android `Start` / `StartWithTURN` | ядро `mobile` | всегда `512kbit` и jitter `0.3`, отдельного тумблера пока нет |
 | сервер | `cmd/server` | всегда отбрасывает cover после DTLS; отдельной ручки нет |
+
+### Потолок исходящего трафика сервера
+
+Сервер по умолчанию ограничивает, сколько данных он **отдаёт каждому клиенту**:
+token-bucket на `3mbit` с запасом примерно на 1 секунду. 3 Мбит/с — середина
+диапазона обычного видеозвонка (примерно 2–5 Мбит/с для 720p–1080p): туннель
+остаётся узким и похожим на медиапоток, но интерактивный трафик ещё живой.
+Лимит **на клиента**, а не на весь процесс: два клиента получают по 3 Мбит/с
+каждый. Пакеты не дропаются — отправитель ждёт жетоны. Handshake, cookie reply
+и keepalive WireGuard проходят без ожидания, чтобы шейп не рвал туннель и не
+голодал control plane. Cover на этом пути уже отброшен и бюджет не тратит.
+
+Работает на обоих выходах: userspace шейпит в `wgbind`, kernel — на записи в
+DTLS-carrier. Прямой режим (голый WireGuard на `:51820`) этот лимит не использует.
+
+| Ручка | Где | По умолчанию |
+|------|-----|----------------|
+| `-shape` / `TURNVPN_SHAPE` | `cmd/server` | `3mbit` (вкл., per-client) |
+| `-shape 0` / `-shape off` | `cmd/server` | без лимита |
+| `-shape 2mbit` | `cmd/client` | пусто = без лимита (клиентский исходящий шейп) |
 
 Совместимость: реальные WireGuard-пакеты не переписываются. Старый сервер без
 фильтра отдаёт cover в WireGuard, а тот отбрасывает неизвестный тип — туннель
@@ -368,7 +396,11 @@ heavy "call" traffic is visible to traffic analysis; encryption protects *what* 
 send, not *that* you tunnel. Call mode also sends **cover traffic** upstream by
 default (same DTLS framing as real packets) so the client→server direction looks
 less like a silent browsing uplink; the server drops those datagrams after decrypt.
-`-cover 0` / `TURNVPN_COVER=off` disables it.
+`-cover 0` / `TURNVPN_COVER=off` disables it. `-cover-jitter` (default `0.3`)
+controls interval wobble. The server caps each client's egress at **3 Mbit/s**
+by default (`-shape` / `TURNVPN_SHAPE`; `-shape off` disables). The shaper
+paces rather than drops, and lets WireGuard handshake/keepalive packets through
+immediately.
 
 ### Install & set up
 

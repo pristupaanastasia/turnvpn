@@ -210,6 +210,21 @@ func TestCoverBPS(t *testing.T) {
 	}
 }
 
+func TestCoverJitter(t *testing.T) {
+	if got := coverJitter(""); got != cover.DefaultJitter {
+		t.Errorf("coverJitter(\"\") = %v, want default %v", got, cover.DefaultJitter)
+	}
+	if got := coverJitter("off"); got >= 0 {
+		t.Errorf("coverJitter(off) = %v, want negative (disabled)", got)
+	}
+	if got := coverJitter("30%"); got != 0.3 {
+		t.Errorf("coverJitter(30%%) = %v, want 0.3", got)
+	}
+	if got := coverJitter("nope"); got >= 0 {
+		t.Errorf("coverJitter(bad) = %v, want negative", got)
+	}
+}
+
 func contains(s []string, v string) bool {
 	for _, x := range s {
 		if x == v {
