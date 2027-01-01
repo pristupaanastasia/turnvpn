@@ -24,7 +24,7 @@
 |------|------|--------|
 | **Vector 1 — TURN-реле** | Гонять трафик через TURN VK (из белого списка) на свой VPS | ✅ **ЖИВОЙ, подтверждён end-to-end.** Реальный HTTPS/QUIC-браузинг выходит через VPS по инфраструктуре VK из белого списка (Stage 0–7 пройдены). Старый вывод «мёртв» был false negative — гоняли сырой UDP; реле на data plane пропускает только то, что похоже на DTLS/медиа. |
 | **Variant A — data channel** | Байты в WebRTC DataChannel | ❌ **МЁРТВ**. `animoji`-DC эфемерный, серверные 15-байтовые кадры, инъекции не доходят. |
-| **Vector 2 — media RTP** | Байты внутри видео-RTP, pion-участник звонка | ✅ жив, но **ДОРОГОЙ** (нужен pion-webrtc + реверс ws2 + framing-кодек). **Fallback**, если Vector 1 отвалится. Join-стек (`vkcall`/`vchat`/`wt*`) удалён при развороте — восстановим из git-истории. |
+| **Vector 2 — media RTP** | Байты внутри видео-RTP, pion-участник звонка | ✅ жив, но **ДОРОГОЙ** (нужен pion-webrtc + реверс ws2 + framing-кодек). **Fallback**, если Vector 1 отвалится. Join-стек (`vkcall`/`vchat`/`wt*`) восстановлен: turnlab-пилот — рабочий WebRTC-участник; VK — `-vk-peer` (живой звонок владельца ещё не гоняли). |
 
 ---
 
@@ -152,8 +152,11 @@ gvisor-netstack (**без root/TUN**), Android — `wireguard-go` на реал�
       список через запятую, туннели round-robin по выходам.
 - [x] Per-client auth + отзыв (P0.3): серверный keyring (`-keyring`, identity→secret),
       клиентская `-identity`; отзыв = убрать строку и перезапустить.
+- [x] Участник комнаты: `-lab-url` входит в turnlab как WebRTC-пир; `-vk-peer`
+      поднимает SFU-сигналинг VK. Туннель Vector 1 не меняется.
 - [ ] Хрупкость: всё держится на живом браузерном звонке + call-token; хост завершил
       звонок — туннель упал. Нужен headless-держатель звонка / авто-переоткрытие (P2.4).
+      `-vk-peer` как раз держит сигналинг, пока жив процесс клиента.
 - [ ] Снижение частоты капчи (P2.1) — research по VK API (окно ~10 мин).
 - [ ] (research) бенч/тюнинг KCP под потерями (P1.2/1.3).
 - [ ] Реальность: устойчиво тяжёлый трафик через звонок аномален; footprint снижаем
@@ -218,6 +221,6 @@ gvisor-netstack (**без root/TUN**), Android — `wireguard-go` на реал�
   подключается как `CaptchaSolver` через интерфейс).
 - `.env`, `.proxyai/`, `cap.json`, бинарники `client`/`server` — в `.gitignore`.
 
-> Vector 2 (SFU-join стек `vkcall/vchat/wt*`, `cmd/vkjoin`) и старые пробы
-> (`cmd/probe`, `cmd/vpsecho`, `tools/*`) **удалены** при развороте на Vector 1 —
-> восстановимы из git-истории, если fallback-путь когда-нибудь понадобится.
+> Vector 2 (`vkcall`/`vchat`/`wt*`) восстановлен для присутствия в звонке
+> (`internal/labcall`, `internal/vkpeer`). Старые пробы (`cmd/probe`, `cmd/vpsecho`,
+> `tools/*`, `cmd/vkjoin`) по-прежнему в git-истории.

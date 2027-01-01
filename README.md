@@ -211,6 +211,9 @@ HTTPS — третья, аутентифицированная TLS-сессия 
 - `internal/authdtls` — взаимная PSK-аутентификация DTLS (ECDHE-PSK); единый секрет
   или per-client keyring с отзывом.
 - `internal/carrier` — установка несущего слоя (креды → TURN Allocate → PSK-DTLS).
+- `internal/labcall` — вход в комнату turnlab как WebRTC-участник (сигналинг + ICE).
+- `internal/vkpeer` — вход в звонок VK как участник SFU (`-vk-peer`); стек
+  `vchat`/`vkcall`/`wt*` восстановлен из истории Vector 2.
 - `internal/captcha` — пользовательский добытчик кредов (с решением капчи). **Не часть
   ядра**; turnvpn сам капчу не решает.
 
@@ -237,12 +240,61 @@ TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_
 
 Приложения macOS и Android тоже принимают свой TURN: в настройках режима «через звонок» заполни TURN host:port, username и password. Пустые поля оставляют прежний путь через звонок VK. Трафик устройства по-прежнему идёт в туннель: на macOS и Android это весь трафик, у CLI — SOCKS5 на `127.0.0.1:1080`.
 
+### Участник звонка (не только TURN-клиент)
+
+Раньше режим «через звонок» брал у комнаты только TURN-креды. Сигналинг и другие
+участники видели аллокацию реле, но не видели turnvpn как пира. Теперь клиент
+может **войти в комнату как WebRTC-участник**: сигналинг, ICE через TURN звонка,
+тихая аудиодорожка и datachannel. Туннель WireGuard-over-DTLS по-прежнему идёт
+через то же (или совместимое) реле. Cover-трафик и `-turn-server` не ломаются.
+
+**Лаборатория turnlab** (свой coturn + signaling + браузерный звонок):
+
+```sh
+# в репозитории turnlab: make up, затем две вкладки http://127.0.0.1:8080
+TURNVPN_SECRET='<секрет>' \
+TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_PUB='<публичный ключ сервера>' \
+./client -peer <IP_VPS>:56000 \
+  -lab-url http://127.0.0.1:8080 -lab-room lab -lab-name turnvpn \
+  -wg-addr 10.6.0.2
+```
+
+`-lab-url` принимает адрес страницы (`http://…:8080`), origin сигналинга или
+`ws://…/ws`. После входа signaling выдаёт REST-креды участника — ими клиент
+аллоцирует TURN для туннеля (сторож turnlab пускает на реле только живого
+участника комнаты). В браузере появится плитка `turnvpn`. Явный `-turn-server`
+по-прежнему можно задать рядом: тогда пир в комнате есть, а туннель идёт на
+указанные креды.
+
+**Звонок VK** — тот же смысл, отдельный флаг. Нужны живая ссылка и call-token
+(капчу по-прежнему решает человек):
+
+```sh
+TURNVPN_SECRET='<секрет>' TURN_CALL_TOKEN='<call-token>' \
+TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_PUB='<публичный ключ сервера>' \
+./client -peer <IP_VPS>:56000 -vk-link <токен из vk.ru/call/join/...> \
+  -vk-peer -wg-addr 10.6.0.2
+```
+
+Без `-vk-peer` путь VK остаётся прежним: REST-джойн только ради `turn_server`.
+С `-vk-peer` клиент открывает сигналинг SFU (WebTransport, запасной ws2) и
+отвечает на offer как pion-участник. Живой прогон против настоящего звонка VK
+в этом изменении **не делался** — нужен токен владельца. Если SFU сменит
+формат кадров ws2, запасной WebSocket может не подняться; основной путь —
+WebTransport из дескриптора.
+
+На macOS те же ручки есть у хелпера (`-lab-url`, `-vk-peer`) и в JSON
+настроек GUI (`lab_url`, `vk_peer`). Android-приложение пока входит в звонок
+по старому пути (только TURN-креды).
+
 QUIC/HTTP-3 и прочий UDP идут через туннель наравне с TCP. DNS резолвится на VPS.
 **Флаги:** `-peer a,b` — несколько выходов (ротация); `-shape 2mbit` — шейп битрейта
 под «конверт» звонка; `-cover 512kbit` — целевой битрейт исходящего cover-трафика
 (по умолчанию **включён**, `512kbit`; `-cover 0` или `-cover off` выключает; то же
 через `TURNVPN_COVER`); `-keyring`/`-identity` — per-client DTLS-доступ;
-`-turn-server` / `-turn-user` / `-turn-pass` — свой TURN вместо кредов звонка VK.
+`-turn-server` / `-turn-user` / `-turn-pass` — свой TURN вместо кредов звонка VK;
+`-lab-url` / `-lab-room` / `-lab-name` — войти в комнату turnlab как участник;
+`-vk-peer` — войти в звонок VK как WebRTC-участник.
 
 ### Cover-трафик (маскировка рисунка, не содержимого)
 
@@ -328,6 +380,13 @@ less like a silent browsing uplink; the server drops those datagrams after decry
 Settings → "Apps outside the VPN" (tick banks, gov apps, etc.). Android also has
 configurable DNS and an IPv6 leak guard. (macOS shows no menu-bar VPN key — that needs
 a Network Extension.)
+
+**Join as a call participant.** `-lab-url http://127.0.0.1:8080` makes the CLI
+enter a turnlab room as a WebRTC peer (signaling + ICE + silent audio/datachannel)
+while the WireGuard-over-DTLS tunnel still rides the lab TURN. `-vk-peer` does the
+same for a VK call (needs a live join link and a human-captured call token). Without
+those flags the client still only borrows TURN credentials. Live VK peer presence
+was not re-validated against a real call in this change.
 
 ### How it works
 

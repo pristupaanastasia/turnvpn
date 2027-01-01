@@ -58,6 +58,11 @@ type fileConfig struct {
 	TurnServer  string   `json:"turn_server"`
 	TurnUser    string   `json:"turn_user"`
 	TurnPass    string   `json:"turn_pass"`
+	LabURL      string   `json:"lab_url"`
+	LabRoom     string   `json:"lab_room"`
+	LabName     string   `json:"lab_name"`
+	LabRelay    *bool    `json:"lab_relay"`
+	VKPeer      bool     `json:"vk_peer"`
 	Bypass      []string `json:"bypass"`
 	BypassCIDRs []string `json:"bypass_cidrs"`
 	Cover       string   `json:"cover"` // call mode: bitrate, "off", or empty = default
@@ -94,6 +99,11 @@ func parseCLI(args []string) (cliOpts, error) {
 	turnServer := fs.String("turn-server", "", "call mode: TURN host:port; when set, VK credentials are not used")
 	turnUser := fs.String("turn-user", "", "call mode: TURN username for -turn-server")
 	turnPass := fs.String("turn-pass", env("TURNVPN_TURN_PASS"), "call mode: TURN password for -turn-server")
+	labURL := fs.String("lab-url", "", "call mode: turnlab page or signaling URL; joins the lab room as a WebRTC peer")
+	labRoom := fs.String("lab-room", "lab", "call mode: turnlab room name")
+	labName := fs.String("lab-name", "turnvpn", "call mode: display name in the turnlab room")
+	labRelay := fs.Bool("lab-relay", true, "call mode: force ICE relay through the lab TURN")
+	vkPeer := fs.Bool("vk-peer", false, "call mode: also join the VK call as a WebRTC participant")
 	bypass := fs.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
 	bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated CIDRs routed around the tunnel (split tunnel, e.g. Russian subnets)")
 	coverTarget := fs.String("cover", env("TURNVPN_COVER"), "call mode: upstream cover-traffic target, e.g. 512kbit (empty = default 512kbit; 0/off disables; or env TURNVPN_COVER)")
@@ -106,6 +116,7 @@ func parseCLI(args []string) (cliOpts, error) {
 			Endpoint: *endpoint, Peer: *peer, Secret: *secret, Identity: *identity,
 			VKLink: *vkLink, Token: *token, AppKey: *appKey,
 			TurnServer: *turnServer, TurnUser: *turnUser, TurnPass: *turnPass,
+			LabURL: *labURL, LabRoom: *labRoom, LabName: *labName, LabRelay: labRelay, VKPeer: *vkPeer,
 			Bypass: splitCSV(*bypass), BypassCIDRs: splitCSV(*bypassCIDRs),
 			Cover: *coverTarget,
 		},
@@ -245,6 +256,11 @@ func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
 		TurnServer:     fc.TurnServer,
 		TurnUser:       fc.TurnUser,
 		TurnPass:       fc.TurnPass,
+		LabURL:         fc.LabURL,
+		LabRoom:        fc.LabRoom,
+		LabName:        fc.LabName,
+		LabRelay:       labRelayDefault(fc.LabRelay),
+		VKPeer:         fc.VKPeer,
 		BypassHosts:    bypassHosts(fc),
 		BypassCIDRs:    fc.BypassCIDRs,
 		CoverBPS:       coverBPS(fc.Cover),
@@ -256,6 +272,13 @@ func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
 // engine default (on). "off"/"0" becomes negative so the engine disables cover.
 // A bad value also disables rather than crashing the helper after the GUI has
 // already prompted for root; parseCLI/resolveConfig validate earlier when possible.
+func labRelayDefault(v *bool) bool {
+	if v == nil {
+		return true
+	}
+	return *v
+}
+
 func coverBPS(s string) int {
 	n, err := cover.ParseTarget(s)
 	if err != nil {
