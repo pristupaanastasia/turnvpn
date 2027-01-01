@@ -221,9 +221,22 @@ TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_
 ./client -peer <IP_VPS>:56000 -vk-link <токен из vk.ru/call/join/...> -wg-addr 10.6.0.2
 ```
 
+Тот же клиент умеет любой TURN-сервер, без звонка VK. Тогда `-vk-link` не нужен:
+
+```sh
+TURNVPN_SECRET='<секрет>' \
+TURNVPN_WG_KEY='<приватный ключ клиента>' TURNVPN_WG_SERVER_PUB='<публичный ключ сервера>' \
+./client -peer <IP_VPS>:56000 \
+  -turn-server <host>:3478 -turn-user '<username>' -turn-pass '<password>' \
+  -wg-addr 10.6.0.2
+```
+
+Приложения macOS и Android тоже принимают свой TURN: в настройках режима «через звонок» заполни TURN host:port, username и password. Пустые поля оставляют прежний путь через звонок VK. Трафик устройства по-прежнему идёт в туннель: на macOS и Android это весь трафик, у CLI — SOCKS5 на `127.0.0.1:1080`.
+
 QUIC/HTTP-3 и прочий UDP идут через туннель наравне с TCP. DNS резолвится на VPS.
 **Флаги:** `-peer a,b` — несколько выходов (ротация); `-shape 2mbit` — шейп битрейта
-под «конверт» звонка; `-keyring`/`-identity` — per-client DTLS-доступ.
+под «конверт» звонка; `-keyring`/`-identity` — per-client DTLS-доступ;
+`-turn-server` / `-turn-user` / `-turn-pass` — свой TURN вместо кредов звонка VK.
 
 ## Статус
 

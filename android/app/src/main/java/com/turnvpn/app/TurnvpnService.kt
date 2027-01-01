@@ -103,19 +103,36 @@ class TurnvpnService : VpnService() {
                     wgAddr,
                 )
             } else {
-                Turnvpn.start(
-                    goFd.toLong(),
-                    mtu.toLong(),
-                    intent.getStringExtra(EXTRA_PEER) ?: "",
-                    intent.getStringExtra(EXTRA_SECRET) ?: "",
-                    intent.getStringExtra(EXTRA_LINK) ?: "",
-                    intent.getStringExtra(EXTRA_TOKEN) ?: "",
-                    intent.getStringExtra(EXTRA_APPKEY) ?: DEFAULT_APPKEY,
-                    intent.getStringExtra(EXTRA_WGKEY) ?: "",
-                    intent.getStringExtra(EXTRA_WGSERVERPUB) ?: "",
-                    wgAddr,
-                    intent.getStringExtra(EXTRA_IDENTITY) ?: "",
-                )
+                val turnServer = intent.getStringExtra(EXTRA_TURN_SERVER) ?: ""
+                if (turnServer.isNotBlank()) {
+                    Turnvpn.startWithTURN(
+                        goFd.toLong(),
+                        mtu.toLong(),
+                        intent.getStringExtra(EXTRA_PEER) ?: "",
+                        intent.getStringExtra(EXTRA_SECRET) ?: "",
+                        turnServer,
+                        intent.getStringExtra(EXTRA_TURN_USER) ?: "",
+                        intent.getStringExtra(EXTRA_TURN_PASS) ?: "",
+                        intent.getStringExtra(EXTRA_WGKEY) ?: "",
+                        intent.getStringExtra(EXTRA_WGSERVERPUB) ?: "",
+                        wgAddr,
+                        intent.getStringExtra(EXTRA_IDENTITY) ?: "",
+                    )
+                } else {
+                    Turnvpn.start(
+                        goFd.toLong(),
+                        mtu.toLong(),
+                        intent.getStringExtra(EXTRA_PEER) ?: "",
+                        intent.getStringExtra(EXTRA_SECRET) ?: "",
+                        intent.getStringExtra(EXTRA_LINK) ?: "",
+                        intent.getStringExtra(EXTRA_TOKEN) ?: "",
+                        intent.getStringExtra(EXTRA_APPKEY) ?: DEFAULT_APPKEY,
+                        intent.getStringExtra(EXTRA_WGKEY) ?: "",
+                        intent.getStringExtra(EXTRA_WGSERVERPUB) ?: "",
+                        wgAddr,
+                        intent.getStringExtra(EXTRA_IDENTITY) ?: "",
+                    )
+                }
             }
             goFd = -1 // ownership handed to Go; the engine closes it on Stop()
             Log.i(TAG, "turnvpn started")
@@ -197,6 +214,9 @@ class TurnvpnService : VpnService() {
         const val EXTRA_WGSERVERPUB = "wgserverpub"
         const val EXTRA_WGADDR = "wgaddr"
         const val EXTRA_IDENTITY = "identity"
+        const val EXTRA_TURN_SERVER = "turn_server"
+        const val EXTRA_TURN_USER = "turn_user"
+        const val EXTRA_TURN_PASS = "turn_pass"
         const val DEFAULT_APPKEY = "CGMMEJLGDIHBABABA"
         const val DEFAULT_WGADDR = "10.6.0.2"
     }
