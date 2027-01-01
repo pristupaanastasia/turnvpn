@@ -12,6 +12,7 @@ import (
 	"github.com/pion/turn/v5"
 
 	"github.com/pristupaanastasia/turnvpn/internal/authdtls"
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/wggw"
 	"github.com/pristupaanastasia/turnvpn/internal/wgkey"
 )
@@ -104,6 +105,7 @@ func TestEstablishEndToEnd(t *testing.T) {
 	tn := &tunnel{
 		cfg: config{
 			secret: psk, wgPriv: clientPriv, wgServerPub: serverPub, wgAddr: clientIP, mtu: 1280,
+			cover: cover.DefaultBytesPerSec, // new client against a gateway that does not filter cover
 		},
 		peers: []*net.UDPAddr{peerAddr},
 		creds: func(context.Context, string, int) (string, string, string, error) {

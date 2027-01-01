@@ -31,6 +31,7 @@ import (
 	"golang.zx2c4.com/wireguard/tun"
 
 	"github.com/pristupaanastasia/turnvpn/internal/carrier"
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
 )
 
@@ -64,6 +65,10 @@ type Config struct {
 	TurnServer string
 	TurnUser   string
 	TurnPass   string
+
+	// CoverBPS is the call-mode upstream cover target in bytes/sec. 0 means the
+	// package default (on). Negative disables cover.
+	CoverBPS int
 
 	// BypassHosts are hosts (or "host:port") whose traffic must leave via the
 	// physical gateway, never the tunnel — otherwise the transport's own packets
@@ -185,7 +190,16 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 			return derr
 		}
 		closers = cl
-		bind = wgbind.New(cc)
+		coverRate := cfg.CoverBPS
+		if coverRate == 0 {
+			coverRate = cover.DefaultBytesPerSec
+		}
+		if coverRate < 0 {
+			coverRate = 0
+		}
+		ccCover, stopCover := cover.AttachClient(cc, coverRate)
+		closers = append(closers, closerFunc(func() error { stopCover(); return nil }))
+		bind = wgbind.New(ccCover)
 	default:
 		return fmt.Errorf("wgengine: unknown mode %q", cfg.Mode)
 	}

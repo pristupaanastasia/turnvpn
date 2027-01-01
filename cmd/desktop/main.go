@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/pristupaanastasia/turnvpn/internal/cover"
 	"github.com/pristupaanastasia/turnvpn/internal/wgengine"
 	"github.com/pristupaanastasia/turnvpn/internal/wgkey"
 )
@@ -59,6 +60,7 @@ type fileConfig struct {
 	TurnPass    string   `json:"turn_pass"`
 	Bypass      []string `json:"bypass"`
 	BypassCIDRs []string `json:"bypass_cidrs"`
+	Cover       string   `json:"cover"` // call mode: bitrate, "off", or empty = default
 }
 
 // cliOpts is the parsed command line.
@@ -94,6 +96,7 @@ func parseCLI(args []string) (cliOpts, error) {
 	turnPass := fs.String("turn-pass", env("TURNVPN_TURN_PASS"), "call mode: TURN password for -turn-server")
 	bypass := fs.String("bypass", "", "comma-separated hosts to route around the tunnel (transport endpoints)")
 	bypassCIDRs := fs.String("bypass-cidrs", "", "comma-separated CIDRs routed around the tunnel (split tunnel, e.g. Russian subnets)")
+	coverTarget := fs.String("cover", env("TURNVPN_COVER"), "call mode: upstream cover-traffic target, e.g. 512kbit (empty = default 512kbit; 0/off disables; or env TURNVPN_COVER)")
 	if err := fs.Parse(args); err != nil {
 		return cliOpts{}, err
 	}
@@ -104,6 +107,7 @@ func parseCLI(args []string) (cliOpts, error) {
 			VKLink: *vkLink, Token: *token, AppKey: *appKey,
 			TurnServer: *turnServer, TurnUser: *turnUser, TurnPass: *turnPass,
 			Bypass: splitCSV(*bypass), BypassCIDRs: splitCSV(*bypassCIDRs),
+			Cover: *coverTarget,
 		},
 		genkey:     *genkey,
 		configPath: *configPath,
@@ -133,7 +137,11 @@ func resolveConfig(o cliOpts) (fileConfig, error) {
 		}
 		fc = loaded
 	}
-	return fc.withDefaults(), nil
+	fc = fc.withDefaults()
+	if _, err := cover.ParseTarget(fc.Cover); err != nil {
+		return fileConfig{}, err
+	}
+	return fc, nil
 }
 
 func main() {
@@ -239,8 +247,24 @@ func (fc fileConfig) engineConfig(logf func(string, ...any)) wgengine.Config {
 		TurnPass:       fc.TurnPass,
 		BypassHosts:    bypassHosts(fc),
 		BypassCIDRs:    fc.BypassCIDRs,
+		CoverBPS:       coverBPS(fc.Cover),
 		Logf:           logf,
 	}
+}
+
+// coverBPS maps the CLI/JSON cover setting onto wgengine.Config. Empty keeps the
+// engine default (on). "off"/"0" becomes negative so the engine disables cover.
+// A bad value also disables rather than crashing the helper after the GUI has
+// already prompted for root; parseCLI/resolveConfig validate earlier when possible.
+func coverBPS(s string) int {
+	n, err := cover.ParseTarget(s)
+	if err != nil {
+		return -1
+	}
+	if n == 0 && s != "" {
+		return -1
+	}
+	return n
 }
 
 func loadConfig(path string) (fileConfig, error) {
