@@ -37,8 +37,10 @@ import (
 	"github.com/pristupaanastasia/turnvpn/internal/captcha"
 	"github.com/pristupaanastasia/turnvpn/internal/carrier"
 	"github.com/pristupaanastasia/turnvpn/internal/cover"
+	"github.com/pristupaanastasia/turnvpn/internal/labcall"
 	"github.com/pristupaanastasia/turnvpn/internal/okapi"
 	"github.com/pristupaanastasia/turnvpn/internal/socks"
+	"github.com/pristupaanastasia/turnvpn/internal/vkpeer"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
 	"github.com/pristupaanastasia/turnvpn/internal/wgclient"
 	"github.com/pristupaanastasia/turnvpn/internal/wgkey"
@@ -77,6 +79,11 @@ func main() {
 	listen := flag.String("listen", "127.0.0.1:1080", "local SOCKS5 listen address")
 	peer := flag.String("peer", "", "VPS exit host:port (running `server`); comma-separated list rotates across exits")
 	vkLink := flag.String("vk-link", "", "VK call join link token (from vk.ru/call/join/<token>)")
+	vkPeer := flag.Bool("vk-peer", false, "also join the VK call as a WebRTC participant (signaling + answering the SFU)")
+	labURL := flag.String("lab-url", "", "turnlab page or signaling URL (e.g. http://127.0.0.1:8080); joins the lab room as a WebRTC peer")
+	labRoom := flag.String("lab-room", "lab", "turnlab room name")
+	labName := flag.String("lab-name", "turnvpn", "display name in the turnlab room")
+	labRelay := flag.Bool("lab-relay", true, "force ICE relay through the lab TURN (matches the browser default)")
 	turnServer := flag.String("turn-server", "", "TURN host:port to use instead of fetching credentials from a VK call")
 	turnUser := flag.String("turn-user", "", "TURN username (REST form expiry:label); required with -turn-server")
 	turnPass := flag.String("turn-pass", "", "TURN password; required with -turn-server")
@@ -127,8 +134,14 @@ func main() {
 	if *coverStr == "" {
 		*coverStr = os.Getenv("TURNVPN_COVER")
 	}
-	if *peer == "" || (*vkLink == "" && *turnServer == "") {
-		log.Fatal("usage: client -peer vps:port (-vk-link <link> | -turn-server host:port -turn-user <user> -turn-pass <pass>) -secret <shared> -wg-key <hex> -wg-server-pub <hex> [-token <call-token>] [-wg-addr 10.6.0.2] [-listen 127.0.0.1:1080]")
+	if *peer == "" || (*vkLink == "" && *turnServer == "" && *labURL == "") {
+		log.Fatal("usage: client -peer vps:port (-vk-link <link> | -lab-url http://127.0.0.1:8080 | -turn-server host:port -turn-user <user> -turn-pass <pass>) -secret <shared> -wg-key <hex> -wg-server-pub <hex> [-token <call-token>] [-vk-peer] [-lab-room lab] [-wg-addr 10.6.0.2] [-listen 127.0.0.1:1080]")
+	}
+	if *vkPeer && *vkLink == "" {
+		log.Fatal("client: -vk-peer requires -vk-link")
+	}
+	if *vkPeer && *token == "" {
+		log.Fatal("client: -vk-peer requires -token (or TURN_CALL_TOKEN); captcha is solved by a human")
 	}
 	if *turnServer != "" && (*turnUser == "" || *turnPass == "") {
 		log.Fatal("client: -turn-server requires -turn-user and -turn-pass")
@@ -175,17 +188,60 @@ func main() {
 		log.Fatal("client: -peer is required (one or more VPS exits, comma-separated)")
 	}
 
-	// Credential source: explicit TURN REST creds for a lab coturn, an explicit
-	// -token for the human-in-the-loop VK path, otherwise the pluggable solver.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Join the call as a real participant first, so the lab call-guard (and VK
+	// observers) see a room member before any TURN allocation.
+	var labSess *labcall.Session
+	var vkSess *vkpeer.Session
+	if *labURL != "" {
+		joinCtx, joinCancel := context.WithTimeout(ctx, 20*time.Second)
+		sess, err := labcall.Join(joinCtx, labcall.Config{
+			URL: *labURL, Room: *labRoom, Name: *labName, ForceRelay: *labRelay, Logf: log.Printf,
+		})
+		joinCancel()
+		if err != nil {
+			log.Fatalf("client: lab join: %v", err)
+		}
+		labSess = sess
+		defer labSess.Close()
+	}
+	if *vkPeer {
+		joinCtx, joinCancel := context.WithTimeout(ctx, 45*time.Second)
+		sess, err := vkpeer.Join(joinCtx, vkpeer.Config{
+			AppKey: cfg.appKey, Link: cfg.vkLink, Token: cfg.token, Logf: log.Printf,
+		})
+		joinCancel()
+		if err != nil {
+			log.Fatalf("client: vk peer join: %v", err)
+		}
+		vkSess = sess
+		defer vkSess.Close()
+	}
+
+	// Credential source: explicit TURN REST creds, lab-issued creds after a room
+	// join, VK peer-join creds, an explicit -token, otherwise the pluggable solver.
 	var creds CredsFunc
-	if *turnServer != "" {
+	switch {
+	case *turnServer != "":
 		user, pass, addr := *turnUser, *turnPass, *turnServer
 		creds = func(context.Context, string, int) (string, string, string, error) {
 			return user, pass, addr, nil
 		}
-	} else if cfg.token != "" {
+	case labSess != nil:
+		creds = func(context.Context, string, int) (string, string, string, error) {
+			user, pass, addr := labSess.Creds()
+			return user, pass, addr, nil
+		}
+	case vkSess != nil:
+		creds = func(context.Context, string, int) (string, string, string, error) {
+			user, pass, addr := vkSess.Creds()
+			return user, pass, addr, nil
+		}
+	case cfg.token != "":
 		creds = defaultCreds(cfg)
-	} else {
+	default:
 		dialer := dnsdialer.New(
 			dnsdialer.WithResolvers("77.88.8.8:53", "77.88.8.1:53", "8.8.8.8:53", "8.8.4.4:53", "1.1.1.1:53", "1.0.0.1:53"),
 			dnsdialer.WithStrategy(dnsdialer.Fallback{}),
@@ -197,8 +253,6 @@ func main() {
 	}
 
 	t := &tunnel{cfg: cfg, peers: peerAddrs, creds: creds, refresh: *refresh}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	go t.run(ctx)
 
 	ln, err := net.Listen("tcp", cfg.listen)

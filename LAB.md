@@ -6,6 +6,37 @@
 
 ---
 
+## 2027-01-01 — turnlab: turnvpn входит в комнату как WebRTC-участник ✅
+
+**Stage:** peer presence / turnlab · **Verdict:** ✅ сигналинг + ICE + datachannel на живом signaling turnlab
+
+- **Tried:** поднял `signaling/server.js` turnlab (без Docker/coturn), два
+  `labcall.Join` в комнату `lab` (`alice` и `turnvpn`), ForceRelay=false.
+- **Result:** welcome выдал REST-username вида `<expiry>:lab:<peerId>` и
+  `turn 127.0.0.1:3478`. Оба пира дошли до `PeerConnectionStateConnected`,
+  datachannel `lab-load` открылся. `/metrics` signaling: `joins_total 2`.
+  После Close комнаты опустели.
+- **Evidence:** `LABCALL_LIVE_URL=http://127.0.0.1:18081 go test ./internal/labcall -run TestLiveTurnlabSignaling`.
+- **Conclusion:** turnvpn может быть участником лабораторного звонка, не только
+  TURN-клиентом. Для полного ICE relay нужен coturn из `make up` у владельца.
+- **Next:** прогон владельца: `make up` в turnlab + `./client -lab-url http://127.0.0.1:8080` рядом с браузерной вкладкой; туннель на VPS как обычно.
+
+## 2027-01-01 — VK peer: стек Vector 2 восстановлен, живой SFU не гоняли 🔶
+
+**Stage:** peer presence / VK · **Verdict:** 🔶 код и мок ws2 есть; живой звонок VK не проверялся
+
+- **Tried:** вернул `internal/{vchat,vkcall,wtframe,wtsignal,wttransport}` из
+  коммита до разворота; `internal/vkpeer` делает anonymLogin +
+  joinConversationByLink текущим API (без JWT), диалит WebTransport, запасной
+  ws2, отвечает на сигналинг. Мок: REST + WS `connection` notification.
+- **Result:** пакетные тесты Vector 2 зелёные; `vkpeer.Join` против мока
+  отдаёт TURN-креды дескриптора и держит сигналинг. Живого offer SFU не было.
+- **Evidence:** `go test ./internal/vkpeer ./internal/vkcall ./internal/vchat`.
+- **Conclusion:** `-vk-peer` — staged MVP. Без токена владельца нельзя честно
+  сказать, что SFU показывает участника. Старый путь без `-vk-peer` не менялся.
+- **Next:** владелец поднимает звонок VK, снимает call-token, гоняет
+  `./client … -vk-link … -token … -vk-peer` и смотрит список участников.
+
 ## 2026-12-16 — 🏁 Android dual-mode: Direct WG ЖИВОЙ e2e на эмуляторе ✅
 
 **Stage:** Android-клиент / dual-mode транспорт · **Verdict:** ✅ Direct-режим на Android доказан, прод не тронут

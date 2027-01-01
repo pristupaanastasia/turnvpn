@@ -32,6 +32,8 @@ import (
 
 	"github.com/pristupaanastasia/turnvpn/internal/carrier"
 	"github.com/pristupaanastasia/turnvpn/internal/cover"
+	"github.com/pristupaanastasia/turnvpn/internal/labcall"
+	"github.com/pristupaanastasia/turnvpn/internal/vkpeer"
 	"github.com/pristupaanastasia/turnvpn/internal/wgbind"
 )
 
@@ -65,6 +67,15 @@ type Config struct {
 	TurnServer string
 	TurnUser   string
 	TurnPass   string
+
+	// LabURL, when set, joins a turnlab room as a WebRTC peer. TURN creds then
+	// come from that join unless TurnServer is also set.
+	LabURL   string
+	LabRoom  string
+	LabName  string
+	LabRelay bool
+	// VKPeer, when true, joins the VK call as a WebRTC participant (needs VKLink+Token).
+	VKPeer bool
 
 	// CoverBPS is the call-mode upstream cover target in bytes/sec. 0 means the
 	// package default (on). Negative disables cover.
@@ -176,6 +187,38 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 			return fmt.Errorf("wgengine: resolve peer %q: %w", cfg.Peer, rerr)
 		}
 		creds := carrier.TokenCreds(cfg.AppKey, cfg.VKLink, cfg.Token)
+		if strings.TrimSpace(cfg.LabURL) != "" {
+			lab, lerr := labcall.Join(ctx, labcall.Config{
+				URL: cfg.LabURL, Room: cfg.LabRoom, Name: cfg.LabName,
+				ForceRelay: cfg.LabRelay, Logf: cfg.Logf,
+			})
+			if lerr != nil {
+				return fmt.Errorf("wgengine: lab join: %w", lerr)
+			}
+			closers = append(closers, lab)
+			if strings.TrimSpace(cfg.TurnServer) == "" {
+				creds = func(context.Context) (string, string, string, error) {
+					u, p, a := lab.Creds()
+					return u, p, a, nil
+				}
+			}
+		}
+		if cfg.VKPeer {
+			vk, verr := vkpeer.Join(ctx, vkpeer.Config{
+				AppKey: cfg.AppKey, Link: cfg.VKLink, Token: cfg.Token, Logf: cfg.Logf,
+			})
+			if verr != nil {
+				closeAll(closers)
+				return fmt.Errorf("wgengine: vk peer: %w", verr)
+			}
+			closers = append(closers, vk)
+			if strings.TrimSpace(cfg.TurnServer) == "" && strings.TrimSpace(cfg.LabURL) == "" {
+				creds = func(context.Context) (string, string, string, error) {
+					u, p, a := vk.Creds()
+					return u, p, a, nil
+				}
+			}
+		}
 		if strings.TrimSpace(cfg.TurnServer) != "" {
 			creds = carrier.StaticCreds(cfg.TurnUser, cfg.TurnPass, cfg.TurnServer)
 		}
@@ -187,9 +230,12 @@ func (e *Engine) Start(ctx context.Context, cfg Config) (err error) {
 			Logf:     cfg.Logf,
 		})
 		if derr != nil {
+			closeAll(closers)
 			return derr
 		}
-		closers = cl
+		// Keep the room membership (lab/vk) under the carrier so Stop tears the
+		// tunnel down first and leaves the call afterwards.
+		closers = append(closers, cl...)
 		coverRate := cfg.CoverBPS
 		if coverRate == 0 {
 			coverRate = cover.DefaultBytesPerSec

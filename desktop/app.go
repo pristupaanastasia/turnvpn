@@ -74,6 +74,11 @@ type Config struct {
 	TurnServer string `json:"turn_server"` // call: explicit TURN host:port; empty = VK call creds
 	TurnUser   string `json:"turn_user"`
 	TurnPass   string `json:"turn_pass"`
+	LabURL     string `json:"lab_url"` // call: turnlab page/signaling URL; joins as a WebRTC peer
+	LabRoom    string `json:"lab_room"`
+	LabName    string `json:"lab_name"`
+	LabRelay   *bool  `json:"lab_relay"`
+	VKPeer     bool   `json:"vk_peer"`
 
 	SplitRU     bool     `json:"split_ru"`     // route Russian services around the tunnel
 	BypassCIDRs []string `json:"bypass_cidrs"` // filled from the bundled list at connect
@@ -270,8 +275,8 @@ func (a *App) Connect(mode string) error {
 	if c.Mode == "call" && c.TurnServer != "" && (c.TurnUser == "" || c.TurnPass == "") {
 		return fmt.Errorf("call mode with a TURN server needs the TURN username and password")
 	}
-	if c.Mode == "call" && c.TurnServer == "" && c.Token == "" {
-		return fmt.Errorf("call mode needs a fresh call token, or a TURN server with username and password")
+	if c.Mode == "call" && c.TurnServer == "" && c.LabURL == "" && c.Token == "" {
+		return fmt.Errorf("call mode needs a fresh call token, a turnlab URL, or a TURN server with username and password")
 	}
 
 	// A just-disconnected helper may still be finishing its split-route cleanup in
